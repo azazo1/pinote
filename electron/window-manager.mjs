@@ -571,6 +571,8 @@ export class WindowManager {
       this.animateBounds(window, target, WINDOW_ANIMATION_MS, () => {
         window.setMinimumSize(COLLAPSED_WIDTH, 180);
         window.setResizable(this.wayland);
+        // 尺寸动画结束后解除临时排除; 编辑状态仍会阻止避让, 失焦后自动加入.
+        this.avoidance.include(window);
       });
     }
     window.webContents.send("note:collapsed", collapsed);
