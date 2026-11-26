@@ -66,8 +66,6 @@ let quitStarted = false;
 let quitReady = false;
 let quitConfirmationOpen = false;
 let quitForUpdate = false;
-let activeWatchTimer = null;
-let lastAppActive = null;
 
 if (!acquireSingleInstanceLock({
   app,
@@ -149,7 +147,7 @@ function startApplication() {
       onResume: () => windows.resumeAvoidance(),
     });
     void modifierWatcher.start();
-    startActiveWatch();
+    windows.focusState.startPolling();
     updateService.initialize();
     const startHidden = store.getPreferences().startHidden || process.argv.includes(LOGIN_HIDDEN_ARGUMENT);
     if (!startHidden) windows.openMainWindow();
@@ -168,13 +166,8 @@ function startApplication() {
       windows.handleBrowserWindowBlur(window);
     });
     app.on("browser-window-focus", (_event, window) => {
-      // 焦点换到别的窗口 (主窗口/另一张便签) 时同步"最近操作窗口"与"编辑中窗口",
-      // 否则上一张展开的便签会一直被当成正在编辑, 离开焦点后也不参与避让.
-      if (window) {
-        windows.markActiveWindow(window);
-        windows.setEditingWindow(window, "window-focus");
-      }
-      windows.cancelAppBlurHide();
+      if (quitStarted) return;
+      windows.handleBrowserWindowFocus(window);
     });
     if (process.platform === "darwin") {
       app.on("did-resign-active", () => windows.handleApplicationBlur());
@@ -228,10 +221,7 @@ function startApplication() {
     updateService?.dispose();
     shortcutManager?.dispose();
     modifierWatcher?.dispose();
-    if (activeWatchTimer !== null) {
-      clearInterval(activeWatchTimer);
-      activeWatchTimer = null;
-    }
+    windows?.focusState.dispose();
     tray?.destroy();
     tray = null;
     trayController = null;
@@ -558,20 +548,6 @@ async function confirmAndQuit(owner) {
   } finally {
     quitConfirmationOpen = false;
   }
-}
-
-// 兜底: 不依赖窗口焦点事件, 直接轮询应用是否还在前台.
-// macOS 的 panel 便签在 Electron 里的 focus/blur 报告不可靠, 事件偶尔也不会来;
-// 点击全屏应用后如果事件丢了, 编辑窗口会一直挂着, 便签就永远不参与避让.
-function startActiveWatch() {
-  if (activeWatchTimer !== null) return;
-  activeWatchTimer = setInterval(() => {
-    const active = app.isActive();
-    if (active === lastAppActive) return;
-    lastAppActive = active;
-    log.info("应用前台状态更新", { active });
-    if (!active) windows?.clearEditingWindow(null, "poll-inactive");
-  }, 500);
 }
 
 // 修饰键轮询 helper 在打包后位于 Resources 根目录, 开发时用构建产物.

@@ -3,6 +3,23 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+// 主进程已有正式异常日志, 测试必须接收并检查, 不能只依赖页面断言.
+let mainProcessOutput = "";
+test.beforeEach(() => { mainProcessOutput = ""; });
+test.afterEach(() => {
+  expect(mainProcessOutput, "Pinote 主进程不得出现未捕获异常").not.toMatch(
+    /主进程未捕获异常|主进程未处理的 Promise 拒绝|Uncaught Exception|UnhandledPromiseRejection/,
+  );
+});
+
+async function launchTestApp(options: Parameters<typeof electron.launch>[0]) {
+  const application = await electron.launch(options);
+  const capture = (data: Buffer | string) => { mainProcessOutput += data.toString(); };
+  application.process().stdout?.on("data", capture);
+  application.process().stderr?.on("data", capture);
+  return application;
+}
+
 // 便签菜单由系统原生弹出, 测试里替换 popup 以检查菜单结构并模拟点击.
 async function installNoteMenuStub(app: ElectronApplication, choice: string | null) {
   await app.evaluate(({ Menu }, label) => {
@@ -32,7 +49,7 @@ async function readNoteMenuLabels(app: ElectronApplication) {
 }
 
 test("标题栏双击可往返折叠, 点击不会启动窗口拖动", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."], cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-double-click-${Date.now()}` },
   });
@@ -79,7 +96,7 @@ test("标题栏双击可往返折叠, 点击不会启动窗口拖动", async () 
 });
 
 test("点击已允许聚焦的便签后键盘输入跟随窗口", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-key-focus-${Date.now()}` },
@@ -120,7 +137,7 @@ test("点击已允许聚焦的便签后键盘输入跟随窗口", async () => {
 });
 
 test("新建便签聚焦标题并用回车进入内容", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-focus-e2e-${Date.now()}` },
@@ -147,7 +164,7 @@ test("新建便签聚焦标题并用回车进入内容", async () => {
 });
 
 test("未编辑的新便签失焦后丢弃且正式便签清空后保留", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-draft-e2e-${Date.now()}` },
@@ -209,7 +226,7 @@ test("未编辑的新便签失焦后丢弃且正式便签清空后保留", async
 });
 
 test("Tab and Shift+Tab indent Markdown list items", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-list-indent-e2e-${Date.now()}` },
@@ -253,7 +270,7 @@ test("Tab and Shift+Tab indent Markdown list items", async () => {
 });
 
 test("代码块和普通标识符保留下划线", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-code-block-e2e-${Date.now()}` },
@@ -281,7 +298,7 @@ test("代码块和普通标识符保留下划线", async () => {
 });
 
 test("空选区复制或剪切当前行", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-line-clipboard-e2e-${Date.now()}` },
@@ -316,7 +333,7 @@ test("空选区复制或剪切当前行", async () => {
 
 test("编辑侧边便签后切换应用会自动收回", async () => {
   test.skip(process.platform !== "darwin", "仅在 macOS 验证跨应用焦点切换");
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-deactivate-e2e-${Date.now()}` },
@@ -372,7 +389,7 @@ test("编辑侧边便签后切换应用会自动收回", async () => {
 
 test("主窗口和便签窗口关键流程", async () => {
   test.setTimeout(60_000);
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-e2e-${Date.now()}` },
@@ -380,6 +397,14 @@ test("主窗口和便签窗口关键流程", async () => {
   try {
     async function triggerShortcut(page: Page, id: string) {
       await page.bringToFront();
+      // panel 的原生 focus 不保证同步发出事件. 菜单测试显式走用户选中便签的入口.
+      await page.evaluate(async () => {
+        const noteId = new URL(location.href).searchParams.get("noteId");
+        if (!noteId) return;
+        window.noteAPI.enableWindowFocus(noteId);
+        // 等待随后发出的 IPC 请求, 确保聚焦消息已由主进程处理.
+        await window.noteAPI.getNote(noteId);
+      });
       await app.evaluate(({ BrowserWindow, Menu }, input) => {
         const target = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === input.url);
         const item = Menu.getApplicationMenu()?.getMenuItemById(input.id);
@@ -453,9 +478,12 @@ test("主窗口和便签窗口关键流程", async () => {
     await expect(settingsCenter.getByRole("heading", { name: "通用" })).toBeVisible();
     const defaultPinned = settingsCenter.getByRole("checkbox", { name: "默认置顶" });
     await expect(defaultPinned).not.toBeChecked();
-    await defaultPinned.check();
+    // 受控开关等待 IPC 返回后才更新, 点击后分别等待 UI 和持久化结果.
+    await defaultPinned.click();
+    await expect(defaultPinned).toBeChecked();
     await expect.poll(() => mainWindow.evaluate(async () => (await window.noteAPI.getAppSettings()).general.defaultNotePinned)).toBe(true);
-    await defaultPinned.uncheck();
+    await defaultPinned.click();
+    await expect(defaultPinned).not.toBeChecked();
     await expect.poll(() => mainWindow.evaluate(async () => (await window.noteAPI.getAppSettings()).general.defaultNotePinned)).toBe(false);
     const dockVisibilitySupported = await mainWindow.evaluate(async () => (
       await window.noteAPI.getAppSettings()
@@ -464,7 +492,8 @@ test("主窗口和便签窗口关键流程", async () => {
     if (dockVisibilitySupported) {
       const hideDockOnClose = settingsCenter.getByRole("checkbox", { name: "关闭主窗口后隐藏 Dock 图标" });
       await expect(hideDockOnClose).not.toBeChecked();
-      await hideDockOnClose.check();
+      await hideDockOnClose.click();
+      await expect(hideDockOnClose).toBeChecked();
       await expect.poll(() => mainWindow.evaluate(async () => (
         await window.noteAPI.getAppSettings()
       ).general.hideDockOnMainClose)).toBe(true);
@@ -813,6 +842,8 @@ test("主窗口和便签窗口关键流程", async () => {
     }, { firstUrl: window.url(), secondUrl: secondWindow.url() });
 
     await window.evaluate(({ id, x, y }) => {
+      // 程序化移动绕过 pointerdown, 补上真实拖动会经过的交互聚焦入口.
+      window.noteAPI.enableWindowFocus(id);
       window.noteAPI.beginWindowMove(id);
       window.noteAPI.moveWindow(id, x, y, x, y);
     }, {
@@ -995,7 +1026,7 @@ test("主窗口和便签窗口关键流程", async () => {
 });
 
 test("归档便签显示 checkbox 并可恢复", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-archive-e2e-${Date.now()}` },
@@ -1044,7 +1075,7 @@ test("归档便签显示 checkbox 并可恢复", async () => {
 
 test("主窗口确认退出并保存待写入内容", async () => {
   const userData = `/private/tmp/pinote-quit-e2e-${Date.now()}`;
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: userData },
@@ -1143,7 +1174,7 @@ test("主窗口确认退出并保存待写入内容", async () => {
 });
 
 test("主窗口状态栏可打开更新窗口", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-update-e2e-${Date.now()}` },
@@ -1167,7 +1198,7 @@ test("主窗口状态栏可打开更新窗口", async () => {
 });
 
 test("菜单命令作用在最后点击的便签上", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-active-note-${Date.now()}` },
@@ -1200,7 +1231,7 @@ test("菜单命令作用在最后点击的便签上", async () => {
 });
 
 test("撤销只作用于当前便签的编辑历史", async () => {
-  const app = await electron.launch({
+  const app = await launchTestApp({
     args: ["."],
     cwd: path.resolve("."),
     env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-undo-target-${Date.now()}` },

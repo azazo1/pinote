@@ -19,7 +19,6 @@ export class AvoidanceService {
   constructor({
     getTargets,
     getCursor,
-    getFocusedWindow = () => null,
     displayFor,
     logger = { info() {}, warn() {} },
     smoothTauMs = AVOIDANCE_SMOOTH_TAU_MS,
@@ -30,7 +29,6 @@ export class AvoidanceService {
   } = {}) {
     this.getTargets = getTargets ?? (() => []);
     this.getCursor = getCursor ?? (() => null);
-    this.getFocusedWindow = getFocusedWindow;
     this.displayFor = displayFor ?? (() => null);
     this.logger = logger;
     this.smoothTauMs = smoothTauMs;
@@ -41,9 +39,7 @@ export class AvoidanceService {
     this.phase = "idle";
     this.suspended = false;
     this.entries = new Map();
-    this.excluded = new Set();
-    // 因为获得焦点而被放回原位的窗口; 失焦后要恢复参与避让.
-    this.focusReleased = new Set();
+    // 这里只保存受托管窗口的原位. 是否可避让由 getTargets 的实时状态决定.
     this.loopTimer = null;
     this.settleDeadline = 0;
     this.lastTickAt = null;
@@ -66,11 +62,8 @@ export class AvoidanceService {
     if (this.phase === "field") return false;
     this.phase = "field";
     this.suspended = false;
-    this.excluded.clear();
-    this.focusReleased.clear();
-    this.trackTargets();
-    // 即使当前没有可参与的窗口也保持立场: 编辑中的便签收起后, 或尺寸动画结束后,
-    // 会由 trackTargets 自动加入, 不需要先关掉再打开.
+    this.syncTargets();
+    // 没有可参与窗口时也保持运行, 操作结束或新窗口出现后自动加入.
     this.lastTickAt = null;
     this.ensureLoop();
     this.logger.info("便签避让立场已开启", { count: this.entries.size });
@@ -92,7 +85,7 @@ export class AvoidanceService {
       if (entry.window !== window) continue;
       this.entries.delete(key);
     }
-    if (this.entries.size === 0 && this.phase !== "idle") this.exit();
+    // 关闭最后一个窗口也不能取消仍按住/保持的避让意图.
   }
 
   // 保持模式下按住修饰键: 临时取消避让, 便签回到原位; 松开后恢复.
@@ -119,7 +112,7 @@ export class AvoidanceService {
       this.stopLoop();
       return;
     }
-    if (this.phase === "field") this.trackTargets();
+    this.syncTargets();
 
     const nowMs = this.now();
     const elapsed = this.lastTickAt === null ? this.followMs : Math.max(1, nowMs - this.lastTickAt);
@@ -127,19 +120,12 @@ export class AvoidanceService {
     // 与帧率无关的指数靠近: 60Hz 和 30Hz 下移动速度一致.
     const factor = 1 - Math.exp(-Math.min(elapsed, 64) / this.smoothTauMs);
     const field = this.phase === "field" ? avoidanceField(this.getCursor()) : null;
-    const focused = this.getFocusedWindow() ?? null;
-    this.restoreFocusReleasedWindows(focused);
     let moving = false;
 
     for (const entry of [...this.entries.values()]) {
       const { window } = entry;
       if (window.isDestroyed?.()) {
         this.entries.delete(entry.key);
-        continue;
-      }
-      // 托管期间便签被点中(获得焦点): 立刻放它回原位并退出托管, 避免和收起/展开等操作抢窗口尺寸.
-      if (focused && window === focused) {
-        this.releaseEntry(entry);
         continue;
       }
       const current = window.getBounds();
@@ -203,21 +189,22 @@ export class AvoidanceService {
     return entry.target;
   }
 
-  trackTargets() {
-    for (const target of this.getTargets()) {
-      const { key, window } = target ?? {};
-      if (!key || !window || window.isDestroyed?.() || !isVisible(window)) continue;
-      if (this.excluded.has(window) || this.entries.has(key)) continue;
+  // 每帧核对当前窗口及其阻止原因, 不保留跨操作的排除名单.
+  // 回位阶段也必须让出已开始编辑/拖动的窗口, 但不再接管新窗口.
+  syncTargets() {
+    const targets = new Map(this.getTargets().map((target) => [target.key, target]));
+    for (const entry of [...this.entries.values()]) {
+      const target = targets.get(entry.key);
+      if (!target || target.window !== entry.window || target.blocked || !isVisible(entry.window)) {
+        this.restore(entry.window, target?.blocked ?? "unavailable");
+      }
+    }
+    if (this.phase !== "field") return;
+    for (const { key, window, blocked } of targets.values()) {
+      if (!key || !window || blocked || !isVisible(window) || this.entries.has(key)) continue;
       const origin = window.getBounds();
-      this.logger.info("便签加入避让", { key, count: this.entries.size + 1 });
-      this.entries.set(key, {
-        key,
-        window,
-        origin,
-        target: origin,
-        avoiding: false,
-        interactive: true,
-      });
+      this.entries.set(key, { key, window, origin, target: origin, avoiding: false, interactive: true });
+      this.logger.debug?.("便签加入避让", { key, windowId: window.id });
     }
   }
 
@@ -227,46 +214,25 @@ export class AvoidanceService {
     entry.window.setIgnoreMouseEvents?.(!interactive);
   }
 
-  // 把某个窗口从托管里放出来, 立刻回到原位, 本轮按住期间不再托管它.
-  // 用户开始拖动/缩放、收起/展开或点击便签时调用, 避免和这些操作抢窗口.
-  release(window) {
+  // 交出位置控制权前同步还原. 调用者可马上拖动/缩放/做动画;
+  // 后续是否重新接管仅由实时窗口状态决定, 不需要配对 include 调用.
+  restore(window, reason = "operation") {
     if (!window) return false;
-    this.excluded.add(window);
     for (const [key, entry] of this.entries) {
       if (entry.window !== window) continue;
-      this.entries.delete(key);
+      // 还原期间仍标记为托管, 避免 move/resize 事件把临时位置持久化.
       this.snapEntry(entry);
+      this.entries.delete(key);
+      this.logger.debug?.("便签退出避让托管", { key, windowId: window.id, reason });
       return true;
     }
     return false;
   }
 
-  releaseEntry(entry) {
-    this.excluded.add(entry.window);
-    this.focusReleased.add(entry.window);
-    this.entries.delete(entry.key);
-    this.snapEntry(entry);
-  }
-
-  // 因聚焦被放回原位的窗口, 一旦不再是"编辑中" (失焦或收起) 就恢复参与避让.
-  // 用户显式操作 (拖动/收起/关闭) 造成的排除不走这里, 仍然保持到本轮结束.
-  restoreFocusReleasedWindows(editingWindow) {
-    if (this.focusReleased.size === 0) return;
-    for (const window of [...this.focusReleased]) {
-      if (!window || window.isDestroyed?.()) {
-        this.focusReleased.delete(window);
-        continue;
-      }
-      if (window === editingWindow) continue;
-      this.focusReleased.delete(window);
-      this.excluded.delete(window);
-    }
-  }
-
-  // 把窗口放回当前这轮避让: 收起动画结束后调用, 收起的小条可以重新参与避让.
-  include(window) {
-    if (!window) return false;
-    return this.excluded.delete(window);
+  // 显示器布局变化时重新采集原位, 不改变按住/保持模式的启用状态.
+  resetOrigins() {
+    this.snapToOrigins();
+    this.entries.clear();
   }
 
   snapEntry(entry) {
@@ -300,13 +266,12 @@ export class AvoidanceService {
     this.stopLoop();
     this.lastTickAt = null;
     this.entries.clear();
-    this.excluded.clear();
-    this.focusReleased.clear();
     this.logger.info("便签避让已结束");
   }
 }
 
 function isVisible(window) {
+  if (!window || window.isDestroyed?.()) return false;
   return typeof window.isVisible === "function" ? window.isVisible() : true;
 }
 

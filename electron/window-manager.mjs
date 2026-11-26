@@ -1,6 +1,8 @@
 import { app, BrowserWindow, screen } from "electron";
 import log from "electron-log/main.js";
 import { AvoidanceService } from "./avoidance-service.mjs";
+import { collectAvoidanceTargets } from "./windowing/avoidance-targets.mjs";
+import { WindowFocusState } from "./windowing/window-focus.mjs";
 import { RendererFlushCoordinator } from "./sync/renderer-flush.mjs";
 import { loadRenderer, rendererPreferences } from "./renderer-host.mjs";
 import { isPointNearBounds, SHELF_DOCK_PROXIMITY } from "./windowing/shelf-proximity.mjs";
@@ -54,7 +56,6 @@ export class WindowManager {
     this.showDock = showDock;
     this.hideDock = hideDock;
     this.isAppActive = isAppActive ?? (() => Boolean(BrowserWindow.getFocusedWindow()));
-    this.activeWindow = null;
     this.windows = new Map();
     this.mainWindow = null;
     this.shelfWindow = null;
@@ -79,10 +80,19 @@ export class WindowManager {
     this.rendererFlush = new RendererFlushCoordinator(1_200, (pending) => {
       log.warn("等待便签保存超时", { pending });
     });
+    this.focusState = new WindowFocusState({
+      isAppActive: this.isAppActive,
+      isEditable: (window) => {
+        if (window === this.shelfWindow) return this.shelfExpanded;
+        const id = this.noteIdForWindow(window);
+        return id !== null && !this.store.getWindowState(id).collapsed;
+      },
+      describeWindow: (window) => ({ windowId: window.id, noteId: this.noteIdForWindow(window) }),
+      logger: log,
+    });
     this.avoidance = new AvoidanceService({
-      getTargets: () => this.avoidanceTargetCandidates(),
+      getTargets: () => collectAvoidanceTargets(this),
       getCursor: () => screen.getCursorScreenPoint(),
-      getFocusedWindow: () => this.getAvoidanceEditingWindow(),
       displayFor: (bounds) => {
         const display = screen.getDisplayMatching(bounds);
         return { bounds: display.bounds, workArea: display.workArea };
@@ -92,8 +102,6 @@ export class WindowManager {
     this.wayland = isWaylandSession();
     this.trayAvailable = false;
     this.quitting = false;
-    // 显式记录"正在编辑"的窗口: 由焦点事件维护, 不依赖 Electron 对 panel 的 focus 报告.
-    this.editingWindow = null;
     this.ignoreMainActivationUntil = 0;
 
     screen.on("display-removed", () => this.constrainAllWindows());
@@ -126,63 +134,11 @@ export class WindowManager {
     return this.avoidance.resume();
   }
 
-  // 参与避让的窗口: 可见便签窗口与侧边架, 排除正在展开编辑、拖动/缩放、尺寸动画中的窗口.
-  avoidanceTargetCandidates() {
-    const editing = this.editingWindow;
-    const targets = [];
-    for (const [id, window] of this.windows) {
-      if (window.isDestroyed() || !window.isVisible()) continue;
-      // 展开且正在编辑的便签不参与避让; 收起的小条仍然让开.
-      if (this.isNoteBeingEdited(id, window)) continue;
-      if (this.moveSessions.has(id) || this.resizeSessions.has(id) || this.transitioningNotes.has(id)) continue;
-      if (this.animatingWindows.has(window.id)) continue;
-      targets.push({ key: id, window });
-    }
-    const shelf = this.shelfWindow;
-    if (
-      shelf
-      && !shelf.isDestroyed()
-      && shelf.isVisible()
-      && !this.animatingWindows.has(shelf.id)
-      && !this.isShelfBeingEdited(shelf, editing)
-    ) {
-      targets.push({ key: "shelf", window: shelf });
-    }
-    return targets;
-  }
-
-  // 展开状态且真正持有焦点的便签才算"正在编辑", 收起的小条继续参与避让.
-  // 使用焦点事件维护的 editingWindow, 而不是"最近点击窗口"或 app.isActive():
-  // 后者在失焦后仍然为真, 会让展开的便签永远不参与避让.
-  isNoteBeingEdited(id, window) {
-    if (this.store.getWindowState(id).collapsed) return false;
-    return window === this.editingWindow;
-  }
-
-  // 避让循环里"正在编辑"的窗口: 同样只认展开状态的便签, 收起的小条继续被推开.
-  // 失焦 (窗口 blur / 切换到其他窗口) 时 editingWindow 会被清掉或替换.
-  getAvoidanceEditingWindow() {
-    const window = this.editingWindow;
-    if (!window || window.isDestroyed()) {
-      this.editingWindow = null;
-      return null;
-    }
-    const noteId = this.noteIdForWindow(window);
-    if (noteId && this.store.getWindowState(noteId).collapsed) return null;
-    return window;
-  }
-
   noteIdForWindow(window) {
     for (const [id, candidate] of this.windows) {
       if (candidate === window) return id;
     }
     return null;
-  }
-
-  // 侧边架展开并托管着便签时, 整个侧边架都在编辑区里, 不能避开.
-  isShelfBeingEdited(shelf, active) {
-    if (this.shelfExpanded && this.activeDockedId) return true;
-    return shelf === active;
   }
 
   isAvoidanceTracking(window) {
@@ -289,7 +245,7 @@ export class WindowManager {
     this.mainWindow = window;
     this.loadRenderer(window, { view: "main" });
     window.once("ready-to-show", () => window.show());
-    window.on("focus", () => this.markActiveWindow(window));
+    this.watchWindowInteraction(window);
     window.webContents.on("did-finish-load", () => {
       window.webContents.send("notes:list", this.store.listSummaries());
     });
@@ -314,7 +270,6 @@ export class WindowManager {
       window.on("session-end", () => this.prepareToQuit());
     }
     window.on("closed", () => {
-      if (this.activeWindow === window) this.activeWindow = null;
       if (this.mainWindow === window) this.mainWindow = null;
     });
     log.info("已创建主窗口");
@@ -356,10 +311,6 @@ export class WindowManager {
     }
 
     this.windows.set(note.id, window);
-    // 窗口失焦: 该便签立刻不再算编辑中, 保持避让期间也要重新参与.
-    window.on("blur", () => this.clearEditingWindow(window, "blur"));
-    // 刚打开的窗口不参与当前这轮避让, 免得用户新建的便签立刻被推走.
-    this.avoidance.release(window);
     if (process.platform === "darwin") {
       window.setVisibleOnAllWorkspaces(true, MACOS_WORKSPACE_OPTIONS);
     }
@@ -376,18 +327,13 @@ export class WindowManager {
     });
     window.on("resize", () => this.schedulePersistBounds(note.id));
     window.on("move", () => this.handleWindowMove(note.id));
-    window.on("focus", () => this.markActiveWindow(window));
-    window.on("hide", () => {
-      if (this.activeWindow === window) this.activeWindow = null;
-    });
+    this.watchWindowInteraction(window);
     window.on("close", () => this.flushPendingBounds(note.id));
     window.on("closed", () => {
       this.cancelAnimation(window);
       this.cancelPendingBounds(note.id);
-      this.avoidance.forget(window);
       this.resizeSessions.delete(note.id);
       this.moveSessions.delete(note.id);
-      if (this.activeWindow === window) this.activeWindow = null;
       if (this.shelfNoteDragSession?.id === note.id) this.shelfNoteDragSession = null;
       this.transitioningNotes.delete(note.id);
       if (this.windows.get(note.id) === window) this.windows.delete(note.id);
@@ -430,8 +376,8 @@ export class WindowManager {
   closeNote(id) {
     const window = this.windows.get(id);
     if (window) {
-      this.clearEditingWindow(window, "close");
-      this.avoidance.release(window);
+      this.focusState.forget(window, "close");
+      this.avoidance.restore(window);
     }
     if (this.store.getDockState(id) === "shelf") return this.closeDockedNote(id);
     if (this.store.isDraft(id)) {
@@ -521,11 +467,11 @@ export class WindowManager {
     const state = this.store.getWindowState(id);
     const window = this.windows.get(id);
     // 避让中先让窗口回到原位, 再执行收起/展开, 避免两套尺寸动画互相覆盖.
-    if (window) this.avoidance.release(window);
+    if (window) this.avoidance.restore(window);
     if (this.store.getDockState(id) === "shelf") {
       const collapsed = !state.collapsed;
       // 侧边架同样先退出托管, 收起/展开才会真正动窗口.
-      if (this.shelfWindow) this.avoidance.release(this.shelfWindow);
+      if (this.shelfWindow) this.avoidance.restore(this.shelfWindow);
       this.store.updateWindow(id, { collapsed });
       if (this.shelfWindow && !this.shelfWindow.isDestroyed()) {
         this.shelfWindow.webContents.send("note:collapsed", collapsed);
@@ -555,8 +501,6 @@ export class WindowManager {
         height: COLLAPSED_HEIGHT,
       }, WINDOW_ANIMATION_MS, () => {
         window.setResizable(false);
-        // 收起完成后把便签放回避让: 编辑中双击进入保持, 再收起的小条也应该让开.
-        this.avoidance.include(window);
       });
     } else {
       const target = {
@@ -571,8 +515,6 @@ export class WindowManager {
       this.animateBounds(window, target, WINDOW_ANIMATION_MS, () => {
         window.setMinimumSize(COLLAPSED_WIDTH, 180);
         window.setResizable(this.wayland);
-        // 尺寸动画结束后解除临时排除; 编辑状态仍会阻止避让, 失焦后自动加入.
-        this.avoidance.include(window);
       });
     }
     window.webContents.send("note:collapsed", collapsed);
@@ -588,7 +530,7 @@ export class WindowManager {
       || window.webContents !== sender
     ) return false;
     // 用户开始拖动时退出避让托管, 避免逐帧跟随把窗口拉回原位.
-    this.avoidance.release(window);
+    this.avoidance.restore(window);
     this.moveSessions.set(id, {
       senderId: sender.id,
       nearShelf: false,
@@ -681,41 +623,34 @@ export class WindowManager {
     return true;
   }
 
-  // macOS 的 panel 便签窗口并不总被 Electron 视为 focused, 因此不能用
-  // BrowserWindow.getFocusedWindow() 判断"当前便签". 这里记录用户最近实际操作的窗口,
-  // 菜单命令与快捷键都按这个记录分发, 避免作用到上一个便签.
-  markActiveWindow(window) {
-    if (!window || window.isDestroyed()) return;
-    if (this.activeWindow !== window) {
-      this.activeWindow = window;
-      log.debug("当前操作窗口已切换", { windowId: window.id });
-    }
+  // 主窗口/设置窗口获得焦点也会替换焦点候选, 但不会获得便签编辑保护.
+  handleBrowserWindowFocus(window, source = "window-focus") {
+    this.focusState.focus(window, source);
+    const editing = this.focusState.getEditing();
+    if (editing) this.avoidance.restore(editing, "editing");
+    this.cancelAppBlurHide();
   }
 
   getActiveWindow() {
-    const active = this.activeWindow;
-    if (active && !active.isDestroyed()) return active;
-    this.activeWindow = null;
-    return BrowserWindow.getFocusedWindow();
+    return this.focusState.getActive() ?? BrowserWindow.getFocusedWindow();
   }
 
-  setEditingWindow(window, source = "unknown") {
-    if (!window || window.isDestroyed?.()) return;
-    this.editingWindow = window;
-    log.info("编辑窗口已更新", { source, windowId: window.id, noteId: this.noteIdForWindow(window) ?? null });
-  }
-
-  clearEditingWindow(window = null, source = "unknown") {
-    if (window && this.editingWindow !== window) return;
-    if (this.editingWindow) log.info("编辑窗口已清除", { source, windowId: this.editingWindow.id });
-    this.editingWindow = null;
+  // hide/closed 也可能没有 blur. 生命周期清理统一经过同一个入口.
+  watchWindowInteraction(window) {
+    window.on("hide", () => {
+      this.focusState.forget(window, "hide");
+      this.avoidance.restore(window, "hidden");
+    });
+    window.on("closed", () => {
+      this.focusState.forget(window);
+      this.avoidance.forget(window);
+    });
   }
 
   focusForEditing(window) {
     if (!window || window.isDestroyed()) return;
     // 用户每一次显式聚焦都同步更新"当前便签", 不依赖窗口系统报告 focus 状态.
-    this.markActiveWindow(window);
-    this.setEditingWindow(window, "focus");
+    this.handleBrowserWindowFocus(window, "pointer");
     if (!window.isFocusable()) window.setFocusable(true);
     // macOS 的 panel 可在其他应用仍处于前台时成为 key window.
     // 点击勾选框这类非文本控件时 panel 可能不会自动成为键盘窗口, 因此这里强制聚焦,
@@ -761,6 +696,7 @@ export class WindowManager {
   }
 
   beginNoteTransition(id, window) {
+    this.avoidance.restore(window, "transition");
     this.cancelAnimation(window);
     this.transitioningNotes.add(id);
     window.setMinimumSize(1, 1);
@@ -874,7 +810,7 @@ export class WindowManager {
       this.store.getWindowState(id).collapsed
     ) return;
     // 用户开始缩放时退出避让托管, 两种尺寸控制不会互相覆盖.
-    this.avoidance.release(window);
+    this.avoidance.restore(window);
     this.cancelAnimation(window);
     this.cancelPendingBounds(id);
     window.setMinimumSize(COLLAPSED_WIDTH, 180);
@@ -913,7 +849,7 @@ export class WindowManager {
     const note = this.store.getNote(id);
     if (!note) return null;
     const target = this.shelfHostedNoteId === id ? this.shelfWindow : this.windows.get(id);
-    if (target) this.avoidance.release(target);
+    if (target) this.avoidance.restore(target);
     if (archived && this.store.getDockState(id) === "shelf") {
       this.store.updateWindow(id, { dockState: "free", open: false });
       if (this.activeDockedId === id) this.activeDockedId = null;
@@ -940,7 +876,7 @@ export class WindowManager {
 
   remove(id) {
     const window = this.windows.get(id);
-    if (window) this.avoidance.release(window);
+    if (window) this.avoidance.restore(window);
     if (!this.store.deleteNote(id)) return;
     this.draftFocusOwners.delete(id);
     this.cancelPendingBounds(id);
@@ -975,7 +911,7 @@ export class WindowManager {
     const note = this.store.getNote(id);
     if (!note || note.archivedAt !== null || this.store.isDocked(id)) return false;
     const window = this.windows.get(id);
-    if (window) this.avoidance.release(window);
+    if (window) this.avoidance.restore(window);
     if (persist) this.persistBounds(id);
     const mode = this.getDockMode();
     this.store.setDockState(id, mode);
@@ -1006,8 +942,8 @@ export class WindowManager {
     const previousMode = this.store.getDockState(id);
     if (previousMode !== "shelf" && previousMode !== "inline") return false;
     let window = this.windows.get(id);
-    if (window) this.avoidance.release(window);
-    if (this.shelfWindow) this.avoidance.release(this.shelfWindow);
+    if (window) this.avoidance.restore(window);
+    if (this.shelfWindow) this.avoidance.restore(this.shelfWindow);
     if (window && !window.isDestroyed()) this.finishNoteTransition(id, window);
     if (this.shelfNoteDragSession?.id === id) this.shelfNoteDragSession = null;
     this.store.setDockState(id, "free");
@@ -1102,8 +1038,6 @@ export class WindowManager {
     };
     const shelf = new BrowserWindow(options);
     this.shelfWindow = shelf;
-    // 刚出现的侧边架同样不参与当前这轮避让.
-    this.avoidance.release(shelf);
     if (process.platform === "darwin") {
       shelf.setVisibleOnAllWorkspaces(true, MACOS_WORKSPACE_OPTIONS);
     }
@@ -1125,11 +1059,9 @@ export class WindowManager {
         this.armShelfHoverExpansion();
       }
     });
-    shelf.on("focus", () => this.markActiveWindow(shelf));
+    this.watchWindowInteraction(shelf);
     shelf.on("closed", () => {
       this.shelfMoveSession = null;
-      this.avoidance.forget(shelf);
-      if (this.activeWindow === shelf) this.activeWindow = null;
       if (this.shelfWindow === shelf) this.shelfWindow = null;
     });
     return shelf;
@@ -1220,7 +1152,7 @@ export class WindowManager {
     }
     this.cancelHideGroup();
     this.cancelAnimation(shelf);
-    this.avoidance.release(shelf);
+    this.avoidance.restore(shelf);
     const display = screen.getDisplayMatching(shelf.getBounds());
     const startBounds = this.shelfBounds(display, this.shelfExpanded);
     shelf.setBounds(startBounds, false);
@@ -1492,6 +1424,7 @@ export class WindowManager {
   }
 
   handleBrowserWindowBlur(blurredWindow) {
+    this.focusState.clear(blurredWindow, "blur");
     const blurredDraftIds = new Set(
       [...this.windows.entries()]
         .filter(([id, window]) => window === blurredWindow && this.store.isDraft(id))
@@ -1506,7 +1439,7 @@ export class WindowManager {
 
   handleApplicationBlur() {
     // 切换到其他应用: 任何便签都不再是编辑中.
-    this.clearEditingWindow(null, "app-blur");
+    this.focusState.clear(null, "app-blur");
     this.scheduleAppBlurHide();
   }
 
@@ -1619,7 +1552,7 @@ export class WindowManager {
 
   async closeDockedNote(id) {
     if (this.store.getDockState(id) !== "shelf") return false;
-    if (this.shelfHostedNoteId === id && this.shelfWindow) this.avoidance.release(this.shelfWindow);
+    if (this.shelfHostedNoteId === id && this.shelfWindow) this.avoidance.restore(this.shelfWindow);
     if (this.shelfHostedNoteId === id) await this.flushPendingNote(id);
     if (this.store.isDraft(id)) {
       this.remove(id);
@@ -1726,8 +1659,8 @@ export class WindowManager {
   }
 
   constrainAllWindows() {
-    // 显示器变化会重排所有窗口, 先结束避让, 避免两套位置来源互相覆盖.
-    this.avoidance.dispose();
+    // 显示器变化先归还原位再重排, 保留按键监听器仍然启用的避让意图.
+    this.avoidance.resetOrigins();
     this.restoreSavedPositions();
     if (this.getDockMode() === "shelf" && this.store.listDockedNotes("shelf").length > 0) {
       this.setShelfExpanded(this.shelfExpanded);
@@ -1756,6 +1689,7 @@ export class WindowManager {
   }
 
   schedulePersistBounds(id) {
+    if (this.avoidance.isTracking(this.windows.get(id))) return;
     if (this.store.isDocked(id) || this.resizeSessions.has(id) || this.transitioningNotes.has(id)) return;
     clearTimeout(this.boundsSaveTimers.get(id));
     this.boundsSaveTimers.set(id, setTimeout(() => {
@@ -1776,6 +1710,7 @@ export class WindowManager {
 
   animateBounds(window, target, duration = WINDOW_ANIMATION_MS, onComplete) {
     if (!window || window.isDestroyed()) return;
+    this.avoidance.restore(window, "animation");
     this.cancelAnimation(window);
     const start = window.getBounds();
     if (sameBounds(start, target)) {

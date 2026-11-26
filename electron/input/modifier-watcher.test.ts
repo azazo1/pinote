@@ -37,6 +37,29 @@ afterEach(() => {
 });
 
 describe("ModifierWatcher", () => {
+  it("销毁监听器会结束已启用的避让并清空所有计时器", () => {
+    const { watcher, onRelease } = createWatcher();
+    watcher.handleMask(1);
+    vi.advanceTimersByTime(AVOIDANCE_HOLD_DELAY_MS);
+    watcher.dispose();
+    watcher.dispose();
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("异步加载后端期间退出不会在退出后注册全局钩子", async () => {
+    let loaded: (value: unknown) => void;
+    const load = new Promise((resolve) => { loaded = resolve; });
+    const hook = { on: vi.fn(), start: vi.fn() };
+    const { watcher } = createWatcher({ platform: "win32", loadUiohook: () => load });
+    const starting = watcher.start();
+    watcher.dispose();
+    loaded!({ uIOhook: hook, UiohookKey: { Meta: 1 } });
+    expect(await starting).toBe(false);
+    expect(hook.on).not.toHaveBeenCalled();
+    expect(hook.start).not.toHaveBeenCalled();
+    expect(await watcher.start()).toBe(false);
+  });
   it("fires press only after the hold delay", () => {
     const { watcher, onPress } = createWatcher();
 

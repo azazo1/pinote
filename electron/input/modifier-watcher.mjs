@@ -100,6 +100,7 @@ export class ModifierWatcher {
   }
 
   async start() {
+    if (this.disposed) return false;
     if (this.started) return true;
     if (this.platform === "linux" && this.wayland) {
       this.logger.info("Wayland 会话不支持全局按键监听, 已跳过便签避让");
@@ -139,16 +140,10 @@ export class ModifierWatcher {
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
-    this.cancelHold();
-    this.cancelRelease();
-    this.clearLatchTimer();
-    this.pressed = false;
-    this.invalidateTap();
-    this.currentPressAt = null;
-    this.otherKeysDown.clear();
-    this.fired = false;
-    this.latched = false;
+    // 与换键/监听异常共用清理路径, 通知窗口恢复, 不只清掉监听器自身的标志.
+    this.resetPressState();
     const reader = this.reader;
     this.reader = null;
     try {
@@ -241,6 +236,7 @@ export class ModifierWatcher {
   async startUiohook() {
     try {
       const loaded = await this.loadUiohook();
+      if (this.disposed) return false;
       const uiohook = loaded?.uIOhook ?? loaded?.default?.uIOhook;
       const keycodes = loaded?.UiohookKey ?? loaded?.default?.UiohookKey;
       if (!uiohook || !keycodes) throw new Error("uiohook 模块缺少导出");

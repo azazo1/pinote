@@ -45,12 +45,11 @@ let focused: FakeWindow | null = null;
 function createService(targets: FakeWindow[], customDisplay = null) {
   const targetDisplay = customDisplay ?? display;
   return new AvoidanceService({
-    // 与窗口管理器一致: 聚焦的窗口不参与避让.
-    getTargets: () => targets
-      .filter((window) => window !== focused)
-      .map((window) => ({ key: String(targets.indexOf(window)), window })),
+    // 焦点只作为窗口资格的一项, 服务本身不维护第二份编辑/排除状态.
+    getTargets: () => targets.map((window) => ({
+      key: String(targets.indexOf(window)), window, blocked: window === focused ? "editing" : null,
+    })),
     getCursor: () => cursor,
-    getFocusedWindow: () => focused,
     displayFor: () => targetDisplay,
     now: () => clock,
     logger: { info() {}, warn() {} },
@@ -245,37 +244,44 @@ describe("AvoidanceService", () => {
     expect(note.getBounds()).not.toEqual(noteBounds);
   });
 
-  it("can include a released window again in the current hold", () => {
-    const note = createFakeWindow();
-    const service = createService([note]);
-    cursor = { x: 700, y: 500 };
-    service.start();
-    service.release(note);
-    expect(note.getBounds()).toEqual(noteBounds);
-
-    // 收起动画结束等场景会把窗口放回来, 下一帧重新被推开.
-    expect(service.include(note)).toBe(true);
-    advance(600);
-
-    expect(note.getBounds()).not.toEqual(noteBounds);
-    expect(insideField(note.getBounds())).toBe(false);
-  });
-
-  it("keeps a released window out of the field until the next hold", () => {
+  it("restores before an operation and adopts its final position after it ends", () => {
     const note = createFakeWindow();
     const service = createService([note]);
     cursor = { x: 700, y: 500 };
     service.start();
     advance(200);
-    expect(note.getBounds()).not.toEqual(noteBounds);
-
-    // 用户开始拖动/收起等操作时释放该窗口: 回到原位, 本轮按住期间不再推开.
-    service.release(note);
+    focused = note;
+    service.restore(note, "operation");
     expect(note.getBounds()).toEqual(noteBounds);
 
+    const moved = { ...noteBounds, x: 650 };
+    note.setBounds(moved);
     advance(400);
+    expect(note.getBounds()).toEqual(moved);
+
+    focused = null;
+    advance(600);
+    expect(note.getBounds()).not.toEqual(moved);
+    service.finish();
+    advance(1600);
+    expect(note.getBounds()).toEqual(moved);
+  });
+
+  it("lets editing interrupt the return animation", () => {
+    const note = createFakeWindow();
+    const service = createService([note]);
+    cursor = { x: 700, y: 500 };
+    service.start();
+    advance(400);
+    service.finish();
+    focused = note;
+    advance(16);
     expect(note.getBounds()).toEqual(noteBounds);
-    expect(note.ignoring).toBe(false);
+    expect(service.isTracking(note)).toBe(false);
+    const resized = { ...noteBounds, width: 400, height: 350 };
+    note.setBounds(resized);
+    advance(1600);
+    expect(note.getBounds()).toEqual(resized);
   });
 
   it("returns every note to its exact original position when released", () => {
@@ -309,9 +315,10 @@ describe("AvoidanceService", () => {
     expect(service.isActive()).toBe(false);
   });
 
-  it("stops tracking a window that was closed", () => {
+  it("keeps the field enabled when its last window closes", () => {
     const note = createFakeWindow();
-    const service = createService([note]);
+    const targets = [note];
+    const service = createService(targets);
     cursor = { x: 700, y: 500 };
     service.start();
     advance(200);
@@ -319,8 +326,46 @@ describe("AvoidanceService", () => {
     note.destroyed = true;
     service.forget(note);
     advance(100);
+    expect(service.isTracking(note)).toBe(false);
+    expect(service.isActive()).toBe(true);
 
-    expect(service.isActive()).toBe(false);
+    const reopened = createFakeWindow();
+    targets[0] = reopened;
+    advance(600);
+    expect(reopened.getBounds()).not.toEqual(noteBounds);
+  });
+
+  it("layout changes replace origins without disabling the field", () => {
+    const note = createFakeWindow();
+    const service = createService([note]);
+    cursor = { x: 700, y: 500 };
+    service.start();
+    advance(400);
+    service.resetOrigins();
+    expect(note.getBounds()).toEqual(noteBounds);
+    expect(service.isActive()).toBe(true);
+    const relocated = { ...noteBounds, x: 650 };
+    note.setBounds(relocated);
+    advance(600);
+    expect(note.getBounds()).not.toEqual(relocated);
+    service.finish();
+    advance(1600);
+    expect(note.getBounds()).toEqual(relocated);
+  });
+
+  it("a new hold during return keeps the original position", () => {
+    const note = createFakeWindow();
+    const service = createService([note]);
+    cursor = { x: 700, y: 500 };
+    service.start();
+    advance(400);
+    service.finish();
+    advance(32);
+    service.start();
+    advance(300);
+    service.finish();
+    advance(1600);
+    expect(note.getBounds()).toEqual(noteBounds);
   });
 
   it("keeps the field open with no notes and picks up a note that joins later", () => {
