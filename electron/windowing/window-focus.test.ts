@@ -22,6 +22,34 @@ function setup() {
 afterEach(() => vi.useRealTimers());
 
 describe("WindowFocusState", () => {
+  it("Windows 原生焦点改变但事件缺失时, 保护跟随实际窗口而不是旧记录", () => {
+    const a = fakeWindow(1);
+    const b = fakeWindow(2);
+    const main = fakeWindow(3, false);
+    let nativeFocused: ReturnType<typeof fakeWindow> | null = a;
+    const state = new WindowFocusState({
+      isEditable: (window) => window.editable,
+      isAppActive: () => true,
+      getNativeFocusedWindow: () => nativeFocused,
+    });
+    state.focus(a);
+    expect(state.getEditing()).toBe(a);
+
+    // 故意不发 blur/focus, 应用仍有窗口聚焦, 不能沿用 a 的编辑保护.
+    nativeFocused = b;
+    expect(state.getEditing()).toBe(b);
+    nativeFocused = main;
+    state.poll();
+    expect(state.getEditing()).toBe(null);
+    expect(state.getActive()).toBe(main);
+
+    nativeFocused = null;
+    state.focus(a, "pointer");
+    expect(state.getEditing()).toBe(null);
+    nativeFocused = b;
+    expect(state.getEditing()).toBe(b);
+  });
+
   it("迟到的旧窗口 blur 不会清除新窗口, 重复 focus 不重复记录", () => {
     const { state, logger } = setup();
     const a = fakeWindow(1);

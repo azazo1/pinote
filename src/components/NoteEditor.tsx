@@ -1,4 +1,4 @@
-import { history, historyKeymap, redo, standardKeymap, undo } from "@codemirror/commands";
+import { history, historyKeymap, redo, selectAll, standardKeymap, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
@@ -185,6 +185,11 @@ function runEmacsMotion(view: EditorView, key: EmacsMotionKey) {
 }
 
 const emacsKeymap = [
+  {
+    win: "Ctrl-Shift-a",
+    linux: "Ctrl-Shift-a",
+    run: selectAll,
+  },
   {
     key: "Ctrl-a",
     run: (view: EditorView) => runEmacsMotion(view, "a"),

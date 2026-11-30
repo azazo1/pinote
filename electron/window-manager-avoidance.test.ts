@@ -19,7 +19,7 @@ vi.mock("electron", () => ({
 vi.mock("electron-log/main.js", () => ({ default: { info() {}, warn() {} } }));
 
 const origin = { x: 600, y: 380, width: 253, height: 220 };
-function setup(collapsed = false) {
+function setup(collapsed = false, getNativeFocusedWindow = null) {
   let state = { bounds: { ...origin }, collapsed, pinned: true };
   let bounds = { ...origin, height: collapsed ? 22 : origin.height };
   const store = {
@@ -44,7 +44,7 @@ function setup(collapsed = false) {
     setShape() {},
     webContents: { id: 8, send() {} },
   };
-  const manager = new WindowManager(store, { isAppActive: () => true });
+  const manager = new WindowManager(store, { isAppActive: () => true, getNativeFocusedWindow });
   manager.wayland = false;
   manager.windows.set("note", window);
   return { manager, window, store };
@@ -54,6 +54,55 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setI
 afterEach(() => vi.useRealTimers());
 
 describe("窗口操作与避让", () => {
+  it.each(["hold", "latch"])("Windows %s 在焦点事件缺失后恢复避让, 再次聚焦仍保护编辑", (mode) => {
+    let nativeFocused: unknown = null;
+    const { manager, window } = setup(false, () => nativeFocused);
+    const main = { ...window, id: 99 };
+    nativeFocused = window;
+    manager.handleBrowserWindowFocus(window);
+    let clock = 0;
+    const watcher = new ModifierWatcher({
+      platform: "win32", modifier: "alt", now: () => clock,
+      onPress: () => manager.beginAvoidance(),
+      onRelease: () => manager.endAvoidance(),
+      onSuspend: () => manager.suspendAvoidance(),
+      onResume: () => manager.resumeAvoidance(),
+    });
+    watcher.handleMask(2);
+    if (mode === "latch") {
+      watcher.handleMask(0);
+      clock = 150;
+      watcher.handleMask(2);
+      watcher.handleMask(0);
+    }
+    vi.advanceTimersByTime(600);
+    expect(manager.avoidance.isActive()).toBe(true);
+    expect(window.getBounds()).toEqual(origin);
+
+    // 不发送 blur/focus; Pinote 仍活跃, 旧便签必须恢复参与.
+    nativeFocused = main;
+    vi.advanceTimersByTime(600);
+    expect(manager.avoidance.isTracking(window)).toBe(true);
+    expect(window.getBounds()).not.toEqual(origin);
+
+    // pointer 先于原生焦点改变时也必须立即归还被点击窗口.
+    manager.handleBrowserWindowFocus(window, "pointer");
+    expect(window.getBounds()).toEqual(origin);
+    nativeFocused = window;
+    vi.advanceTimersByTime(600);
+    expect(window.getBounds()).toEqual(origin);
+    expect(manager.avoidance.isTracking(window)).toBe(false);
+
+    // 切到其他应用同样不依赖 blur 事件.
+    nativeFocused = null;
+    vi.advanceTimersByTime(600);
+    expect(window.getBounds()).not.toEqual(origin);
+    watcher.dispose();
+    vi.advanceTimersByTime(1600);
+    expect(window.getBounds()).toEqual(origin);
+    expect(manager.avoidance.isActive()).toBe(false);
+  });
+
   it.each(["hold", "latch"])("%s 使用同一编辑保护, 失焦恢复和精确回位规则", (mode) => {
     const { manager, window } = setup();
     let clock = 0;

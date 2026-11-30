@@ -50,7 +50,10 @@ function syncCollapsedShape(window, collapsed) {
 }
 
 export class WindowManager {
-  constructor(store, { requestQuit, showDock, hideDock, isAppActive } = {}) {
+  constructor(store, {
+    requestQuit, showDock, hideDock, isAppActive,
+    getNativeFocusedWindow = process.platform === "win32" ? () => BrowserWindow.getFocusedWindow() : null,
+  } = {}) {
     this.store = store;
     this.requestQuit = requestQuit;
     this.showDock = showDock;
@@ -82,6 +85,7 @@ export class WindowManager {
     });
     this.focusState = new WindowFocusState({
       isAppActive: this.isAppActive,
+      getNativeFocusedWindow,
       isEditable: (window) => {
         if (window === this.shelfWindow) return this.shelfExpanded;
         const id = this.noteIdForWindow(window);
@@ -626,8 +630,10 @@ export class WindowManager {
   // 主窗口/设置窗口获得焦点也会替换焦点候选, 但不会获得便签编辑保护.
   handleBrowserWindowFocus(window, source = "window-focus") {
     this.focusState.focus(window, source);
-    const editing = this.focusState.getEditing();
-    if (editing) this.avoidance.restore(editing, "editing");
+    // pointer 入口可能先于原生 focus 生效. 先归还被点击窗口, 下一帧再核对实际焦点.
+    if (window && !window.isDestroyed() && this.focusState.isEditable(window)) {
+      this.avoidance.restore(window, "editing");
+    }
     this.cancelAppBlurHide();
   }
 

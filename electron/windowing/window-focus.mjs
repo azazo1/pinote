@@ -1,9 +1,10 @@
 // 焦点记录只描述用户操作, 不主动聚焦窗口, 不依赖避让动画维护状态.
 // 最近操作窗口用于快捷键路由; 当前焦点与窗口展开状态一起决定编辑保护.
 export class WindowFocusState {
-  constructor({ isEditable, isAppActive, describeWindow = (window) => ({ windowId: window.id }), logger = {} }) {
+  constructor({ isEditable, isAppActive, getNativeFocusedWindow = null, describeWindow = (window) => ({ windowId: window.id }), logger = {} }) {
     this.isEditable = isEditable;
     this.isAppActive = isAppActive;
+    this.getNativeFocusedWindow = getNativeFocusedWindow;
     this.describeWindow = describeWindow;
     this.logger = logger;
     this.activeWindow = null;
@@ -38,12 +39,27 @@ export class WindowFocusState {
   }
 
   getEditing() {
+    if (this.getNativeFocusedWindow) this.syncNativeFocus();
     if (!available(this.focusedWindow)) this.clear(null, "unavailable");
     return this.focusedWindow && this.isEditable(this.focusedWindow) ? this.focusedWindow : null;
   }
 
+  // Windows 按实际聚焦窗口校正, 即使焦点事件丢失或应用仍然活跃也不能保护旧窗口.
+  // macOS panel 不注入此查询, 继续使用事件记录和应用失活兜底.
+  syncNativeFocus() {
+    const window = this.getNativeFocusedWindow();
+    if (!available(window)) {
+      this.clear(null, "native-blur");
+      return null;
+    }
+    this.focus(window, "native-focus");
+    return window;
+  }
+
   poll() {
-    const active = Boolean(this.isAppActive());
+    const active = this.getNativeFocusedWindow
+      ? Boolean(this.syncNativeFocus())
+      : Boolean(this.isAppActive());
     if (active !== this.lastAppActive) {
       this.lastAppActive = active;
       this.logger.debug?.("应用前台状态更新", { active });
