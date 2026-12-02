@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WindowManager } from "./window-manager.mjs";
 import { ModifierWatcher } from "./input/modifier-watcher.mjs";
@@ -8,11 +9,9 @@ vi.mock("electron", () => ({
   screen: {
     on() {},
     getCursorScreenPoint: () => ({ x: 700, y: 390 }),
-    getDisplayMatching: () => ({
-      id: 1,
+    getDisplayMatching: () => ({ id: 1, scaleFactor: 1,
       bounds: { x: 0, y: 0, width: 1440, height: 900 },
       workArea: { x: 0, y: 0, width: 1440, height: 900 },
-      scaleFactor: 1,
     }),
   },
 }));
@@ -25,233 +24,183 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
   const store = {
     getWindowState: () => state,
     getDockState: () => "free",
-    getPreferences: () => ({ dockMode: "shelf" }),
     listDockedNotes: () => [],
     isDocked: () => false,
     isDraft: () => false,
     updateWindow: vi.fn((_id: string, patch: Partial<typeof state>) => { state = { ...state, ...patch }; }),
   };
-  const window = {
-    id: 8,
-    visible: true,
+  const window = Object.assign(new EventEmitter(), {
+    id: 8, visible: true, opacity: 0.7, ignoring: false,
     isDestroyed: () => false,
     isVisible() { return this.visible; },
+    getOpacity() { return this.opacity; },
+    setOpacity(value: number) { this.opacity = value; },
+    setIgnoreMouseEvents(value: boolean) { this.ignoring = value; },
     getBounds: () => ({ ...bounds }),
-    setBounds: (next: typeof bounds) => { bounds = { ...next }; },
-    setIgnoreMouseEvents: vi.fn(),
-    setMinimumSize() {},
-    setResizable() {},
-    setShape() {},
-    webContents: { id: 8, send() {} },
-  };
+    setBounds: vi.fn((next: typeof bounds) => { bounds = { ...next }; }),
+    setMinimumSize() {}, setResizable() {}, setShape() {},
+    webContents: Object.assign(new EventEmitter(), { id: 8, send() {}, isDestroyed: () => false }),
+  });
   const manager = new WindowManager(store, { isAppActive: () => true, getNativeFocusedWindow });
+  manager.avoidance.platform = "win32";
   manager.wayland = false;
   manager.windows.set("note", window);
+  manager.watchWindowInteraction(window);
+  manager.focusState.startPolling();
   return { manager, window, store };
 }
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] }));
 afterEach(() => vi.useRealTimers());
 
-describe("窗口操作与避让", () => {
-  it.each(["hold", "latch"])("Windows %s 在焦点事件缺失后恢复避让, 再次聚焦仍保护编辑", (mode) => {
+describe("窗口操作与透明避让", () => {
+  it.each(["hold", "latch"])("Windows %s 焦点事件缺失时仍可透明和恢复, 不修改窗口坐标", (mode) => {
     let nativeFocused: unknown = null;
     const { manager, window } = setup(false, () => nativeFocused);
-    const main = { ...window, id: 99 };
     nativeFocused = window;
     manager.handleBrowserWindowFocus(window);
     let clock = 0;
     const watcher = new ModifierWatcher({
       platform: "win32", modifier: "alt", now: () => clock,
-      onPress: () => manager.beginAvoidance(),
-      onRelease: () => manager.endAvoidance(),
-      onSuspend: () => manager.suspendAvoidance(),
-      onResume: () => manager.resumeAvoidance(),
+      onPress: () => manager.beginAvoidance(), onRelease: () => manager.endAvoidance(),
+      onSuspend: () => manager.suspendAvoidance(), onResume: () => manager.resumeAvoidance(),
     });
     watcher.handleMask(2);
     if (mode === "latch") {
-      watcher.handleMask(0);
-      clock = 150;
-      watcher.handleMask(2);
-      watcher.handleMask(0);
+      watcher.handleMask(0); clock = 150; watcher.handleMask(2); watcher.handleMask(0);
     }
     vi.advanceTimersByTime(600);
     expect(manager.avoidance.isActive()).toBe(true);
-    expect(window.getBounds()).toEqual(origin);
-
-    // 不发送 blur/focus; Pinote 仍活跃, 旧便签必须恢复参与.
-    nativeFocused = main;
-    vi.advanceTimersByTime(600);
-    expect(manager.avoidance.isTracking(window)).toBe(true);
-    expect(window.getBounds()).not.toEqual(origin);
-
-    // pointer 先于原生焦点改变时也必须立即归还被点击窗口.
-    manager.handleBrowserWindowFocus(window, "pointer");
-    expect(window.getBounds()).toEqual(origin);
-    nativeFocused = window;
-    vi.advanceTimersByTime(600);
-    expect(window.getBounds()).toEqual(origin);
-    expect(manager.avoidance.isTracking(window)).toBe(false);
-
-    // 切到其他应用同样不依赖 blur 事件.
+    expect(window.opacity).toBe(0.7);
     nativeFocused = null;
     vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(origin);
-    watcher.dispose();
-    vi.advanceTimersByTime(1600);
-    expect(window.getBounds()).toEqual(origin);
-    expect(manager.avoidance.isActive()).toBe(false);
-  });
-
-  it.each(["hold", "latch"])("%s 使用同一编辑保护, 失焦恢复和精确回位规则", (mode) => {
-    const { manager, window } = setup();
-    let clock = 0;
-    const watcher = new ModifierWatcher({
-      platform: "darwin", modifier: "meta", now: () => clock,
-      onPress: () => manager.beginAvoidance(),
-      onRelease: () => manager.endAvoidance(),
-      onSuspend: () => manager.suspendAvoidance(),
-      onResume: () => manager.resumeAvoidance(),
-    });
-    manager.handleBrowserWindowFocus(window);
-    watcher.handleMask(1);
-    if (mode === "latch") {
-      watcher.handleMask(0);
-      clock = 150;
-      watcher.handleMask(1);
-      watcher.handleMask(0);
-    }
-    vi.advanceTimersByTime(600);
-    expect(manager.avoidance.isActive()).toBe(true);
-    expect(window.getBounds()).toEqual(origin);
-    manager.handleBrowserWindowBlur(window);
-    vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(origin);
+    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     if (mode === "latch") {
       clock = 600;
-      watcher.handleMask(1);
-      vi.advanceTimersByTime(600);
-      expect(window.getBounds()).toEqual(origin);
+      watcher.handleMask(2);
+      expect(window.opacity).toBe(0.7);
       watcher.handleMask(0);
-      vi.advanceTimersByTime(600);
-      expect(window.getBounds()).not.toEqual(origin);
+      expect(window.opacity).toBe(0);
     }
+    manager.handleBrowserWindowFocus(window, "pointer");
+    expect(window.opacity).toBe(0.7);
+    nativeFocused = window;
+    vi.advanceTimersByTime(600);
+    expect(window.opacity).toBe(0.7);
+    nativeFocused = null;
+    vi.advanceTimersByTime(600);
+    expect(window.opacity).toBe(0);
     watcher.dispose();
-    vi.advanceTimersByTime(1600);
+    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     expect(window.getBounds()).toEqual(origin);
-    expect(manager.avoidance.isActive()).toBe(false);
+    expect(window.setBounds).not.toHaveBeenCalled();
   });
-  it("保持期间展开的便签在编辑时不动, 失焦后无需重开避让即可让开并准确回位", () => {
+
+  it("展开编辑时恢复, 失焦后立即重新透明; macOS 继续使用焦点事件", () => {
     const { manager, window } = setup(true);
     manager.beginAvoidance();
-    vi.advanceTimersByTime(400);
-    expect(window.getBounds().y).not.toBe(origin.y);
-
-    // 点击展开先于下一次避让 tick, 也必须同步交出位置控制权.
-    manager.handleBrowserWindowFocus(window, "pointer");
+    expect(window.opacity).toBe(0);
+    manager.handleBrowserWindowFocus(window);
     manager.toggleCollapse("note");
-    vi.advanceTimersByTime(400);
+    expect(window.opacity).toBe(0.7);
+    vi.advanceTimersByTime(200);
     expect(window.getBounds()).toEqual(origin);
-    expect(manager.avoidance.isTracking(window)).toBe(false);
-
+    expect(window.opacity).toBe(0.7);
     manager.handleBrowserWindowBlur(window);
-    vi.advanceTimersByTime(600);
-    expect(manager.avoidance.isTracking(window)).toBe(true);
-    expect(window.getBounds()).not.toEqual(origin);
-
+    vi.advanceTimersByTime(1);
+    expect(window.opacity).toBe(0);
     manager.endAvoidance();
-    vi.advanceTimersByTime(1600);
+    expect(window.opacity).toBe(0.7);
     expect(window.getBounds()).toEqual(origin);
   });
 
-  it("编辑中的便签收起后直接参与, 快速反向展开不会留下旧动画状态", () => {
+  it("快速切换收起/展开后恢复正常显示, 收起条仍可透明", () => {
     const { manager, window } = setup();
     manager.handleBrowserWindowFocus(window);
     manager.beginAvoidance();
     manager.toggleCollapse("note");
     vi.advanceTimersByTime(32);
     manager.toggleCollapse("note");
-    vi.advanceTimersByTime(400);
-    expect(manager.animatingWindows.size).toBe(0);
-    manager.handleBrowserWindowBlur(window);
-    vi.advanceTimersByTime(600);
-    expect(manager.avoidance.isTracking(window)).toBe(true);
+    vi.advanceTimersByTime(300);
+    expect(window.getBounds()).toEqual(origin);
+    expect(window.opacity).toBe(0.7);
     manager.toggleCollapse("note");
-    vi.advanceTimersByTime(600);
-    expect(manager.avoidance.isTracking(window)).toBe(true);
+    vi.advanceTimersByTime(300);
+    expect(window.opacity).toBe(0);
+    manager.endAvoidance();
+    expect(window.opacity).toBe(0.7);
     expect(window.getBounds().height).toBe(22);
   });
 
-  it.each(["move", "resize"])("%s 期间不抢窗口, 完成后以用户的新位置/尺寸为原位", (operation) => {
+  it.each(["move", "resize"])("%s 期间可见, 操作后的真实位置可以保存且解除避让不回滚", (operation) => {
     const { manager, window, store } = setup();
     manager.beginAvoidance();
-    vi.advanceTimersByTime(400);
     if (operation === "move") manager.beginMove("note", window.webContents);
     else manager.beginResize("note", window.webContents);
-    expect(window.getBounds()).toEqual(origin);
-
-    const changed = { ...origin, x: 650, width: 330, height: 300 };
-    window.setBounds(changed);
-    vi.advanceTimersByTime(400);
-    expect(window.getBounds()).toEqual(changed);
-    expect(manager.avoidance.isTracking(window)).toBe(false);
+    expect(window.opacity).toBe(0.7);
+    const next = { ...origin, x: 650, width: operation === "resize" ? 330 : origin.width };
+    window.setBounds(next);
+    vi.advanceTimersByTime(600);
+    expect(window.opacity).toBe(0.7);
     if (operation === "move") manager.endMove("note", window.webContents);
     else manager.endResize("note", window.webContents);
-    expect(store.getWindowState().bounds).toEqual(changed);
-    vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(changed);
-    store.updateWindow.mockClear();
-    manager.persistBounds("note");
-    expect(store.updateWindow).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(window.opacity).toBe(0);
+    expect(store.updateWindow).toHaveBeenCalledWith("note", expect.objectContaining({ bounds: next }));
     manager.endAvoidance();
-    vi.advanceTimersByTime(1600);
-    expect(window.getBounds()).toEqual(changed);
+    expect(window.getBounds()).toEqual(next);
+    expect(window.opacity).toBe(0.7);
   });
 
-  it("焦点切换立即归还编辑窗口, 主窗口不继承保护, 迟到 blur 不影响新焦点", () => {
+  it("主窗口获得焦点解除便签保护, 迟到的 blur 不清除新的编辑窗口", () => {
     const { manager, window } = setup();
-    manager.beginAvoidance();
-    vi.advanceTimersByTime(400);
     manager.handleBrowserWindowFocus(window);
-    expect(window.getBounds()).toEqual(origin);
+    manager.beginAvoidance();
     const main = { ...window, id: 99 };
     manager.handleBrowserWindowFocus(main);
-    manager.handleBrowserWindowBlur(window);
-    expect(manager.getActiveWindow()).toBe(main);
-    expect(manager.focusState.getEditing()).toBe(null);
-    vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(origin);
+    vi.advanceTimersByTime(1);
+    expect(window.opacity).toBe(0);
+    manager.handleBrowserWindowFocus(window);
+    manager.handleBrowserWindowBlur(main);
+    vi.advanceTimersByTime(1);
+    expect(window.opacity).toBe(0.7);
+    expect(manager.getActiveWindow()).toBe(window);
   });
 
-  it("侧边架只在当前聚焦或正在拖动时受保护, 已展示便签不代表一直编辑", () => {
+  it("侧边架编辑和拖动期间受保护, 结束操作后重新透明", () => {
     const { manager, window } = setup();
     manager.windows.clear();
     manager.shelfWindow = window;
     manager.shelfExpanded = true;
-    manager.activeDockedId = "hosted";
-    manager.shelfHostedNoteId = "hosted";
     manager.handleBrowserWindowFocus(window);
     manager.beginAvoidance();
-    vi.advanceTimersByTime(400);
-    expect(window.getBounds()).toEqual(origin);
-    manager.handleApplicationBlur();
+    expect(window.opacity).toBe(0.7);
     manager.shelfMoveSession = {};
-    vi.advanceTimersByTime(400);
-    expect(window.getBounds()).toEqual(origin);
+    manager.handleApplicationBlur();
+    vi.advanceTimersByTime(600);
+    expect(window.opacity).toBe(0.7);
     manager.shelfMoveSession = null;
     vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(origin);
+    expect(window.opacity).toBe(0);
+    manager.endAvoidance();
+    expect(window.opacity).toBe(0.7);
   });
 
-  it("隐藏时恢复原位, 重新显示后无需重新开启保持", () => {
+  it("隐藏时恢复原透明度, 再显示重新参与, 退出准备恢复交互", () => {
     const { manager, window } = setup();
     manager.beginAvoidance();
-    vi.advanceTimersByTime(400);
     window.visible = false;
-    vi.advanceTimersByTime(100);
-    expect(window.getBounds()).toEqual(origin);
+    window.emit("hide");
+    expect(window.opacity).toBe(0.7);
     window.visible = true;
-    vi.advanceTimersByTime(600);
-    expect(window.getBounds()).not.toEqual(origin);
+    window.emit("show");
+    vi.advanceTimersByTime(1);
+    expect(window.opacity).toBe(0);
+    manager.prepareToQuit();
+    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
+    expect(window.getBounds()).toEqual(origin);
   });
 });

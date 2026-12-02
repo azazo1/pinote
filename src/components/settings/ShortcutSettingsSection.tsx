@@ -184,12 +184,13 @@ export function ShortcutSettingsSection({ shortcuts, avoidance, platform, onSett
         <div className="shortcut-list">
           <div className="shortcut-row shortcut-row-single">
             <div className="shortcut-name">
-              <strong>按住让位</strong>
+              <strong>按住透明穿透</strong>
               {avoidanceError ? (
                 <span role="alert">{avoidanceError}</span>
               ) : (
                 <span className="shortcut-hint">
-                  按住该键时鼠标周围的便签会移开让位; 双击切换保持, 30 秒无操作自动取消
+                  按住该键时便签透明且鼠标穿透, 松开恢复; 正在编辑的便签保留显示.
+                  双击切换保持, 保持期间按住可临时恢复显示, 松开继续透明.
                 </span>
               )}
             </div>

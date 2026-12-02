@@ -1230,6 +1230,79 @@ test("菜单命令作用在最后点击的便签上", async () => {
   }
 });
 
+test("透明避让保持原窗口和编辑历史, 解除后恢复原透明度与交互", async () => {
+  test.skip(process.platform === "linux", "Linux 使用页面透明, 此项验证原生窗口透明度");
+  const app = await launchTestApp({
+    args: ["."], cwd: path.resolve("."),
+    env: { ...process.env, PINOTE_USER_DATA: `/private/tmp/pinote-transparent-${Date.now()}` },
+  });
+  try {
+    await expect.poll(() => app.windows().some((page) => page.url().includes("view=main"))).toBe(true);
+    const main = app.windows().find((page) => page.url().includes("view=main"))!;
+    const opened = app.waitForEvent("window");
+    await main.locator(".main-create-button").click();
+    const note = await opened;
+    await note.locator(".title-input").fill("透明恢复");
+    await note.locator(".note-editor .cm-content").click();
+    await note.keyboard.type("alpha");
+    const id = new URL(note.url()).searchParams.get("noteId")!;
+    // 通过现有聚焦路径取得真实管理器, 不另建窗口或简化版应用.
+    await app.evaluate((_electron, modulePath) => {
+      const requireModule = process.getBuiltinModule("module").createRequire(modulePath);
+      const { WindowManager } = requireModule(modulePath);
+      const original = WindowManager.prototype.focusForEditing;
+      WindowManager.prototype.focusForEditing = function (...args) {
+        (globalThis as any).__transparentManager = this;
+        WindowManager.prototype.focusForEditing = original;
+        return original.apply(this, args);
+      };
+    }, path.resolve("electron/window-manager.mjs"));
+    await note.evaluate(async (noteId) => {
+      window.noteAPI.enableWindowFocus(noteId);
+      await window.noteAPI.getNote(noteId);
+    }, id);
+    const before = await app.evaluate(({ BrowserWindow }, noteId) => {
+      const window = BrowserWindow.getAllWindows().find((item) => new URL(item.webContents.getURL()).searchParams.get("noteId") === noteId)!;
+      window.setOpacity(0.72);
+      const state = { bounds: window.getBounds(), opacity: window.getOpacity(), id: window.id };
+      const original = window.setIgnoreMouseEvents.bind(window);
+      (globalThis as any).__transparentIgnoring = false;
+      window.setIgnoreMouseEvents = (ignore, options) => {
+        (globalThis as any).__transparentIgnoring = ignore;
+        original(ignore, options);
+      };
+      return state;
+    }, id);
+    const snapshot = () => app.evaluate(({ BrowserWindow }, windowId) => {
+      const window = BrowserWindow.fromId(windowId)!;
+      return { bounds: window.getBounds(), opacity: window.getOpacity(), visible: window.isVisible(),
+        ignoring: (globalThis as any).__transparentIgnoring, id: window.id };
+    }, before.id);
+    await app.evaluate(() => (globalThis as any).__transparentManager.beginAvoidance());
+    expect((await snapshot()).opacity).toBeCloseTo(before.opacity);
+    // 聚焦主窗口, 便签解除编辑保护但仍是同一个存活窗口.
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().includes("view=main"))!.focus();
+    });
+    await expect.poll(async () => (await snapshot()).opacity).toBe(0);
+    expect(await snapshot()).toEqual({ ...before, opacity: 0, visible: true, ignoring: true });
+    await app.evaluate(() => (globalThis as any).__transparentManager.suspendAvoidance());
+    expect(await snapshot()).toEqual({ ...before, visible: true, ignoring: false });
+    await app.evaluate(() => (globalThis as any).__transparentManager.resumeAvoidance());
+    await expect.poll(async () => (await snapshot()).opacity).toBe(0);
+    await app.evaluate(() => (globalThis as any).__transparentManager.endAvoidance());
+    expect(await snapshot()).toEqual({ ...before, visible: true, ignoring: false });
+    await expect(note.locator(".note-editor .cm-content")).toHaveText("alpha");
+    await note.locator(".note-editor .cm-content").click();
+    await note.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    await expect.poll(() => note.evaluate(async (noteId) => (
+      await window.noteAPI.getNote(noteId)
+    ).note?.markdown, id)).toBe("");
+  } finally {
+    await app.close();
+  }
+});
+
 test("撤销只作用于当前便签的编辑历史", async () => {
   const app = await launchTestApp({
     args: ["."],

@@ -86,6 +86,8 @@ export class WindowManager {
     this.focusState = new WindowFocusState({
       isAppActive: this.isAppActive,
       getNativeFocusedWindow,
+      onChange: () => this.avoidance?.requestSync(),
+      onPoll: () => this.avoidance.syncTargets(),
       isEditable: (window) => {
         if (window === this.shelfWindow) return this.shelfExpanded;
         const id = this.noteIdForWindow(window);
@@ -96,11 +98,6 @@ export class WindowManager {
     });
     this.avoidance = new AvoidanceService({
       getTargets: () => collectAvoidanceTargets(this),
-      getCursor: () => screen.getCursorScreenPoint(),
-      displayFor: (bounds) => {
-        const display = screen.getDisplayMatching(bounds);
-        return { bounds: display.bounds, workArea: display.workArea };
-      },
       logger: log,
     });
     this.wayland = isWaylandSession();
@@ -116,7 +113,7 @@ export class WindowManager {
     return { platform: process.platform, wayland: this.wayland };
   }
 
-  // 按住平台修饰键时, 形成跟着鼠标走的圆形立场, 立场内的便签被推开; 正在编辑(聚焦)的那一个不参与.
+  // 按住修饰键临时透明穿透; 正在编辑的展开便签保留显示和交互.
   beginAvoidance() {
     if (this.quitting) return false;
     return this.avoidance.start();
@@ -143,10 +140,6 @@ export class WindowManager {
       if (candidate === window) return id;
     }
     return null;
-  }
-
-  isAvoidanceTracking(window) {
-    return this.avoidance.isTracking(window);
   }
 
   flushPendingNotes() {
@@ -470,7 +463,7 @@ export class WindowManager {
   toggleCollapse(id) {
     const state = this.store.getWindowState(id);
     const window = this.windows.get(id);
-    // 避让中先让窗口回到原位, 再执行收起/展开, 避免两套尺寸动画互相覆盖.
+    // 收起/展开前恢复显示, 操作结束后按实时状态重新判断透明避让.
     if (window) this.avoidance.restore(window);
     if (this.store.getDockState(id) === "shelf") {
       const collapsed = !state.collapsed;
@@ -533,7 +526,7 @@ export class WindowManager {
       || window.isDestroyed()
       || window.webContents !== sender
     ) return false;
-    // 用户开始拖动时退出避让托管, 避免逐帧跟随把窗口拉回原位.
+    // 用户开始拖动时恢复显示, 保留拖动期间的可见性.
     this.avoidance.restore(window);
     this.moveSessions.set(id, {
       senderId: sender.id,
@@ -602,6 +595,7 @@ export class WindowManager {
     const session = this.moveSessions.get(id);
     if (session?.senderId !== sender.id) return false;
     this.moveSessions.delete(id);
+    this.avoidance.requestSync();
     if (session.nearShelf && !this.store.isDocked(id)) {
       const docked = this.dockNote(id, { animate: true, persist: false });
       if (docked) log.info("移动便签在侧边球附近松手后已自动收纳", { id });
@@ -646,6 +640,11 @@ export class WindowManager {
     window.on("hide", () => {
       this.focusState.forget(window, "hide");
       this.avoidance.restore(window, "hidden");
+    });
+    window.on("show", () => this.avoidance.requestSync());
+    window.webContents.on("did-finish-load", () => {
+      this.avoidance.refreshRenderer(window);
+      this.avoidance.requestSync();
     });
     window.on("closed", () => {
       this.focusState.forget(window);
@@ -713,6 +712,7 @@ export class WindowManager {
   finishNoteTransition(id, window) {
     this.cancelAnimation(window);
     this.transitioningNotes.delete(id);
+    this.avoidance.requestSync();
     if (!window || window.isDestroyed()) return;
     const state = this.store.getWindowState(id);
     window.setMinimumSize(COLLAPSED_WIDTH, state.collapsed ? COLLAPSED_HEIGHT : 180);
@@ -767,6 +767,7 @@ export class WindowManager {
       }
       this.animations.delete(window.id);
       this.animatingWindows.delete(window.id);
+      this.avoidance.requestSync();
       session.returning = false;
       window.setBounds(session.fullBounds, false);
       this.finishNoteTransition(id, window);
@@ -815,7 +816,7 @@ export class WindowManager {
       window.webContents !== sender ||
       this.store.getWindowState(id).collapsed
     ) return;
-    // 用户开始缩放时退出避让托管, 两种尺寸控制不会互相覆盖.
+    // 用户开始缩放时恢复显示, 保留操作期间的可见性.
     this.avoidance.restore(window);
     this.cancelAnimation(window);
     this.cancelPendingBounds(id);
@@ -826,6 +827,7 @@ export class WindowManager {
   endResize(id, sender) {
     if (this.resizeSessions.get(id)?.senderId !== sender.id) return;
     this.resizeSessions.delete(id);
+    this.avoidance.requestSync();
     this.flushPendingBounds(id);
   }
 
@@ -890,6 +892,7 @@ export class WindowManager {
     this.moveSessions.delete(id);
     if (this.shelfNoteDragSession?.id === id) this.shelfNoteDragSession = null;
     this.transitioningNotes.delete(id);
+    this.avoidance.requestSync();
     window?.destroy();
     this.windows.delete(id);
     if (this.activeDockedId === id) this.activeDockedId = null;
@@ -1075,7 +1078,7 @@ export class WindowManager {
 
   async setShelfExpanded(expanded) {
     if (this.getDockMode() !== "shelf" || this.store.listDockedNotes("shelf").length === 0) return;
-    // 侧边架被避让托管时位置由避让服务接管, 避免两套布局动画互相覆盖.
+    // 透明穿透期间不触发侧边架的自动展开/收起.
     if (this.avoidance.isTracking(this.shelfWindow)) return;
     if (!expanded && (this.shelfNoteDragSession || this.moveSessions.size > 0)) return;
     this.cancelHideGroup();
@@ -1282,6 +1285,7 @@ export class WindowManager {
       }
       this.animations.delete(window.id);
       this.animatingWindows.delete(window.id);
+      this.avoidance.requestSync();
       session.revealing = false;
       window.setBounds(this.shelfNoteDragBounds(session), false);
       if (session.releasePending) this.finishShelfNoteDrag(true);
@@ -1321,6 +1325,7 @@ export class WindowManager {
       return true;
     }
     this.shelfNoteDragSession = null;
+    this.avoidance.requestSync();
     const window = this.windows.get(session.id);
     if (window && !window.isDestroyed()) this.finishNoteTransition(session.id, window);
     if (!detach) {
@@ -1383,6 +1388,7 @@ export class WindowManager {
   finishShelfMove(persist) {
     const session = this.shelfMoveSession;
     this.shelfMoveSession = null;
+    this.avoidance.requestSync();
     const shelf = this.shelfWindow;
     if (!session || !shelf || shelf.isDestroyed()) return false;
     const display = screen.getAllDisplays().find((item) => String(item.id) === String(session.displayId))
@@ -1566,6 +1572,7 @@ export class WindowManager {
     }
     this.cancelPendingBounds(id);
     this.moveSessions.delete(id);
+    this.avoidance.requestSync();
     if (this.shelfNoteDragSession?.id === id) this.finishShelfNoteDrag(false);
     this.store.updateWindow(id, { dockState: "free", open: false });
     if (this.activeDockedId === id) this.activeDockedId = null;
@@ -1665,8 +1672,7 @@ export class WindowManager {
   }
 
   constrainAllWindows() {
-    // 显示器变化先归还原位再重排, 保留按键监听器仍然启用的避让意图.
-    this.avoidance.resetOrigins();
+    // 透明避让不接管坐标, 显示器重排保留当前保持意图.
     this.restoreSavedPositions();
     if (this.getDockMode() === "shelf" && this.store.listDockedNotes("shelf").length > 0) {
       this.setShelfExpanded(this.shelfExpanded);
@@ -1679,8 +1685,6 @@ export class WindowManager {
     if (this.store.isDocked(id)) return;
     const window = this.windows.get(id);
     if (!window || window.isDestroyed()) return;
-    // 避让期间的临时位置不写回配置, 保证恢复后的位置与避让前完全一致.
-    if (this.avoidance.isTracking(window)) return;
     if (this.animatingWindows.has(window.id)) return;
     const state = this.store.getWindowState(id);
     const bounds = window.getBounds();
@@ -1695,7 +1699,6 @@ export class WindowManager {
   }
 
   schedulePersistBounds(id) {
-    if (this.avoidance.isTracking(this.windows.get(id))) return;
     if (this.store.isDocked(id) || this.resizeSessions.has(id) || this.transitioningNotes.has(id)) return;
     clearTimeout(this.boundsSaveTimers.get(id));
     this.boundsSaveTimers.set(id, setTimeout(() => {
@@ -1741,6 +1744,7 @@ export class WindowManager {
       }
       this.animations.delete(window.id);
       this.animatingWindows.delete(window.id);
+      this.avoidance.requestSync();
       onComplete?.();
     };
 
@@ -1752,6 +1756,7 @@ export class WindowManager {
     if (animation?.timer) clearTimeout(animation.timer);
     this.animations.delete(window.id);
     this.animatingWindows.delete(window.id);
+    this.avoidance.requestSync();
   }
 
   findDisplay(state) {

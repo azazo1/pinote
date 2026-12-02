@@ -1,5 +1,28 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Linux 的原生窗口 opacity 不生效. 只添加临时样式, 不卸载页面或改写原有样式.
+// Windows/macOS 使用主进程窗口透明度; 三个平台都由主进程控制鼠标穿透.
+if (process.platform === "linux") {
+  let transparent = false;
+  let mask = null;
+  const apply = () => {
+    if (!document.documentElement) return;
+    if (transparent && !mask) {
+      mask = document.createElement("style");
+      mask.textContent = "html { opacity: 0 !important; }";
+      document.documentElement.appendChild(mask);
+    } else if (!transparent && mask) {
+      mask.remove();
+      mask = null;
+    }
+  };
+  ipcRenderer.on("window:avoidance", (_event, enabled) => {
+    transparent = enabled === true;
+    apply();
+  });
+  window.addEventListener("DOMContentLoaded", apply, { once: true });
+}
+
 contextBridge.exposeInMainWorld("noteAPI", {
   getNote: (id) => ipcRenderer.invoke("note:get", id),
   updateNote: (id, patch, baseRevision) => ipcRenderer.invoke("note:update", id, patch, baseRevision),

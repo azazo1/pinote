@@ -1,7 +1,9 @@
 // 焦点记录只描述用户操作, 不主动聚焦窗口, 不依赖避让动画维护状态.
 // 最近操作窗口用于快捷键路由; 当前焦点与窗口展开状态一起决定编辑保护.
 export class WindowFocusState {
-  constructor({ isEditable, isAppActive, getNativeFocusedWindow = null, describeWindow = (window) => ({ windowId: window.id }), logger = {} }) {
+  constructor({ isEditable, isAppActive, getNativeFocusedWindow = null, onChange = () => {}, onPoll = () => {}, describeWindow = (window) => ({ windowId: window.id }), logger = {} }) {
+    this.onChange = onChange;
+    this.onPoll = onPoll;
     this.isEditable = isEditable;
     this.isAppActive = isAppActive;
     this.getNativeFocusedWindow = getNativeFocusedWindow;
@@ -19,6 +21,7 @@ export class WindowFocusState {
     if (this.focusedWindow === window) return;
     this.focusedWindow = window;
     this.logger.info?.("焦点窗口已更新", { source, ...this.describeWindow(window) });
+    this.onChange();
   }
 
   clear(window = null, source = "blur") {
@@ -26,6 +29,7 @@ export class WindowFocusState {
     const previous = this.focusedWindow;
     this.focusedWindow = null;
     this.logger.info?.("焦点窗口已清除", { source, ...this.describeWindow(previous) });
+    this.onChange();
   }
 
   forget(window, source = "closed") {
@@ -67,6 +71,7 @@ export class WindowFocusState {
     // 即使连续两次都是后台, 也要清理两次采样之间新写入的过期焦点.
     // macOS panel/Spaces 可能缺少 blur, 不能只在 active 值变化时清理.
     if (!active) this.clear(null, "poll-inactive");
+    this.onPoll();
   }
 
   startPolling() {
