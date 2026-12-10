@@ -189,8 +189,8 @@ export function ShortcutSettingsSection({ shortcuts, avoidance, platform, onSett
                 <span role="alert">{avoidanceError}</span>
               ) : (
                 <span className="shortcut-hint">
-                  按住该键时便签透明且鼠标穿透, 松开恢复; 正在编辑的便签保留显示.
-                  双击切换保持, 保持期间按住可临时恢复显示, 松开继续透明.
+                  按住该键时便签淡到半透明并穿透鼠标, 松开恢复; 正在编辑的便签保留显示.
+                  双击切换保持, 保持期间按住可临时恢复显示, 松开继续半透明.
                 </span>
               )}
             </div>

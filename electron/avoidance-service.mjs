@@ -1,9 +1,10 @@
-// 透明避让只接管显示与鼠标交互, 不改窗口位置, 不隐藏或关闭窗口.
-// 生命周期事件触发更新, 缺失事件由现有焦点轮询兜底, 不再建立动画循环.
+// 避让只接管显示与鼠标交互, 不改窗口位置, 不隐藏或关闭窗口.
+// 半透明与淡入淡出由渲染进程的 CSS 过渡完成, 主进程只维护目标透明度, 因此没有动画循环.
+export const AVOIDANCE_OPACITY = 0.3;
+
 export class AvoidanceService {
-  constructor({ getTargets = () => [], platform = process.platform, logger = {} } = {}) {
+  constructor({ getTargets = () => [], logger = {} } = {}) {
     this.getTargets = getTargets;
-    this.platform = platform;
     this.logger = logger;
     this.active = false;
     this.suspended = false;
@@ -78,27 +79,21 @@ export class AvoidanceService {
     for (const [window, entry] of this.entries) {
       const target = targets.get(window);
       if (entry.restoring || !target || target.blocked || !available(window)) {
-        this.restore(window, target?.blocked ?? "unavailable");
+        this.restore(window, target?.blocked ?? (entry.restoring ? "retry" : "unavailable"));
       }
     }
     for (const { key, window, blocked } of targets.values()) {
       if (blocked || !available(window) || this.entries.has(window)) continue;
       // Electron 没有读取鼠标穿透状态的 API. 本服务是应用内唯一的设置者,
       // 只为原本可交互的便签/侧边架设置穿透, 归还时恢复为可交互.
-      const entry = {
-        key,
-        opacity: this.platform === "linux" ? null : window.getOpacity(),
-        shadow: this.platform === "linux" ? window.hasShadow() : null,
-      };
+      const entry = { key, restoring: false };
       this.entries.set(window, entry);
       try {
         window.setIgnoreMouseEvents(true);
-        if (entry.opacity !== null) window.setOpacity(0);
-        if (entry.shadow !== null) window.setHasShadow(false);
-        this.sendRendererState(window, true);
-        this.logger.debug?.("便签已透明穿透", { key, windowId: window.id });
+        this.sendRendererState(window, AVOIDANCE_OPACITY);
+        this.logger.debug?.("便签已半透明穿透", { key, windowId: window.id });
       } catch (error) {
-        this.logger.warn?.("设置便签透明穿透失败, 正在恢复", { key, message: error.message });
+        this.logger.warn?.("设置便签半透明穿透失败, 正在恢复", { key, message: error.message });
         this.restore(window, "failed");
       }
     }
@@ -122,9 +117,7 @@ export class AvoidanceService {
         this.logger.warn?.("恢复便签显示与交互失败", { key: entry.key, reason, message: error.message });
       }
     };
-    restore(() => this.sendRendererState(window, false));
-    if (entry.shadow !== null) restore(() => window.setHasShadow(entry.shadow));
-    if (entry.opacity !== null) restore(() => window.setOpacity(entry.opacity));
+    restore(() => this.sendRendererState(window, null));
     restore(() => window.setIgnoreMouseEvents(false));
     // 保留失败快照, 后续校正重试, 不能丢掉恢复所需的信息.
     if (failed) return false;
@@ -139,16 +132,16 @@ export class AvoidanceService {
 
   forget(window) { this.entries.delete(window); }
 
-  // 页面重载后重新同步临时状态, 避免 Linux 页面恢复不透明但仍穿透鼠标.
+  // 页面重载后重新同步临时状态, 避免页面恢复不透明但仍穿透鼠标.
   refreshRenderer(window) {
     if (!window || window.isDestroyed()) return;
     const entry = this.entries.get(window);
-    this.sendRendererState(window, Boolean(entry && !entry.restoring));
+    this.sendRendererState(window, entry && !entry.restoring ? AVOIDANCE_OPACITY : null);
   }
 
-  sendRendererState(window, transparent) {
-    if (this.platform !== "linux") return;
-    if (!window.webContents.isDestroyed()) window.webContents.send("window:avoidance", transparent);
+  // 只发送目标透明度, 过渡时长与缓动由页面样式决定; null 表示回到页面原本的不透明度.
+  sendRendererState(window, opacity) {
+    if (!window.webContents.isDestroyed()) window.webContents.send("window:avoidance", opacity);
   }
 }
 

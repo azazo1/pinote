@@ -30,11 +30,9 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
     updateWindow: vi.fn((_id: string, patch: Partial<typeof state>) => { state = { ...state, ...patch }; }),
   };
   const window = Object.assign(new EventEmitter(), {
-    id: 8, visible: true, opacity: 0.7, ignoring: false,
+    id: 8, visible: true, ignoring: false,
     isDestroyed: () => false,
     isVisible() { return this.visible; },
-    getOpacity() { return this.opacity; },
-    setOpacity(value: number) { this.opacity = value; },
     setIgnoreMouseEvents(value: boolean) { this.ignoring = value; },
     getBounds: () => ({ ...bounds }),
     setBounds: vi.fn((next: typeof bounds) => { bounds = { ...next }; }),
@@ -42,7 +40,6 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
     webContents: Object.assign(new EventEmitter(), { id: 8, send() {}, isDestroyed: () => false }),
   });
   const manager = new WindowManager(store, { isAppActive: () => true, getNativeFocusedWindow });
-  manager.avoidance.platform = "win32";
   manager.wayland = false;
   manager.windows.set("note", window);
   manager.watchWindowInteraction(window);
@@ -53,8 +50,8 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] }));
 afterEach(() => vi.useRealTimers());
 
-describe("窗口操作与透明避让", () => {
-  it.each(["hold", "latch"])("Windows %s 焦点事件缺失时仍可透明和恢复, 不修改窗口坐标", (mode) => {
+describe("窗口操作与半透明避让", () => {
+  it.each(["hold", "latch"])("Windows %s 焦点事件缺失时仍可半透明和恢复, 不修改窗口坐标", (mode) => {
     let nativeFocused: unknown = null;
     const { manager, window } = setup(false, () => nativeFocused);
     nativeFocused = window;
@@ -71,52 +68,50 @@ describe("窗口操作与透明避让", () => {
     }
     vi.advanceTimersByTime(600);
     expect(manager.avoidance.isActive()).toBe(true);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     nativeFocused = null;
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0);
     expect(window.ignoring).toBe(true);
     if (mode === "latch") {
       clock = 600;
       watcher.handleMask(2);
-      expect(window.opacity).toBe(0.7);
+      expect(window.ignoring).toBe(false);
       watcher.handleMask(0);
-      expect(window.opacity).toBe(0);
+      expect(window.ignoring).toBe(true);
     }
     manager.handleBrowserWindowFocus(window, "pointer");
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     nativeFocused = window;
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     nativeFocused = null;
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     watcher.dispose();
-    expect(window.opacity).toBe(0.7);
     expect(window.ignoring).toBe(false);
     expect(window.getBounds()).toEqual(origin);
     expect(window.setBounds).not.toHaveBeenCalled();
   });
 
-  it("展开编辑时恢复, 失焦后立即重新透明; macOS 继续使用焦点事件", () => {
+  it("展开编辑时恢复, 失焦后立即重新半透明; macOS 继续使用焦点事件", () => {
     const { manager, window } = setup(true);
     manager.beginAvoidance();
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.handleBrowserWindowFocus(window);
     manager.toggleCollapse("note");
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     vi.advanceTimersByTime(200);
     expect(window.getBounds()).toEqual(origin);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     manager.handleBrowserWindowBlur(window);
     vi.advanceTimersByTime(1);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.endAvoidance();
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     expect(window.getBounds()).toEqual(origin);
   });
 
-  it("快速切换收起/展开后恢复正常显示, 收起条仍可透明", () => {
+  it("快速切换收起/展开后恢复正常显示, 收起条仍可半透明", () => {
     const { manager, window } = setup();
     manager.handleBrowserWindowFocus(window);
     manager.beginAvoidance();
@@ -125,12 +120,12 @@ describe("窗口操作与透明避让", () => {
     manager.toggleCollapse("note");
     vi.advanceTimersByTime(300);
     expect(window.getBounds()).toEqual(origin);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     manager.toggleCollapse("note");
     vi.advanceTimersByTime(300);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.endAvoidance();
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     expect(window.getBounds().height).toBe(22);
   });
 
@@ -139,19 +134,19 @@ describe("窗口操作与透明避让", () => {
     manager.beginAvoidance();
     if (operation === "move") manager.beginMove("note", window.webContents);
     else manager.beginResize("note", window.webContents);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     const next = { ...origin, x: 650, width: operation === "resize" ? 330 : origin.width };
     window.setBounds(next);
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     if (operation === "move") manager.endMove("note", window.webContents);
     else manager.endResize("note", window.webContents);
     vi.advanceTimersByTime(1);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     expect(store.updateWindow).toHaveBeenCalledWith("note", expect.objectContaining({ bounds: next }));
     manager.endAvoidance();
     expect(window.getBounds()).toEqual(next);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
   });
 
   it("主窗口获得焦点解除便签保护, 迟到的 blur 不清除新的编辑窗口", () => {
@@ -161,45 +156,44 @@ describe("窗口操作与透明避让", () => {
     const main = { ...window, id: 99 };
     manager.handleBrowserWindowFocus(main);
     vi.advanceTimersByTime(1);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.handleBrowserWindowFocus(window);
     manager.handleBrowserWindowBlur(main);
     vi.advanceTimersByTime(1);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     expect(manager.getActiveWindow()).toBe(window);
   });
 
-  it("侧边架编辑和拖动期间受保护, 结束操作后重新透明", () => {
+  it("侧边架编辑和拖动期间受保护, 结束操作后重新半透明", () => {
     const { manager, window } = setup();
     manager.windows.clear();
     manager.shelfWindow = window;
     manager.shelfExpanded = true;
     manager.handleBrowserWindowFocus(window);
     manager.beginAvoidance();
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     manager.shelfMoveSession = {};
     manager.handleApplicationBlur();
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     manager.shelfMoveSession = null;
     vi.advanceTimersByTime(600);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.endAvoidance();
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
   });
 
-  it("隐藏时恢复原透明度, 再显示重新参与, 退出准备恢复交互", () => {
+  it("隐藏时恢复显示, 再显示重新参与, 退出准备恢复交互", () => {
     const { manager, window } = setup();
     manager.beginAvoidance();
     window.visible = false;
     window.emit("hide");
-    expect(window.opacity).toBe(0.7);
+    expect(window.ignoring).toBe(false);
     window.visible = true;
     window.emit("show");
     vi.advanceTimersByTime(1);
-    expect(window.opacity).toBe(0);
+    expect(window.ignoring).toBe(true);
     manager.prepareToQuit();
-    expect(window.opacity).toBe(0.7);
     expect(window.ignoring).toBe(false);
     expect(window.getBounds()).toEqual(origin);
   });

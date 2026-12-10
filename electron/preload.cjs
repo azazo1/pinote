@@ -1,27 +1,27 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
-// Linux 的原生窗口 opacity 不生效. 只添加临时样式, 不卸载页面或改写原有样式.
-// Windows/macOS 使用主进程窗口透明度; 三个平台都由主进程控制鼠标穿透.
-if (process.platform === "linux") {
-  let transparent = false;
-  let mask = null;
-  const apply = () => {
-    if (!document.documentElement) return;
-    if (transparent && !mask) {
-      mask = document.createElement("style");
-      mask.textContent = "html { opacity: 0 !important; }";
-      document.documentElement.appendChild(mask);
-    } else if (!transparent && mask) {
-      mask.remove();
-      mask = null;
-    }
-  };
-  ipcRenderer.on("window:avoidance", (_event, enabled) => {
-    transparent = enabled === true;
-    apply();
-  });
-  window.addEventListener("DOMContentLoaded", apply, { once: true });
+// 便签避让只改页面的不透明度: 便签窗口本身是透明窗口, 主进程给目标值,
+// 过渡交给浏览器合成器, 三个平台表现一致, 解除时清掉内联样式回到原本的不透明度.
+const AVOIDANCE_FADE_MS = 200;
+let avoidanceOpacity = null;
+let fadeStyle = null;
+
+function applyAvoidance() {
+  const root = document.documentElement;
+  if (!root) return;
+  if (!fadeStyle) {
+    fadeStyle = document.createElement("style");
+    fadeStyle.textContent = `html { transition: opacity ${AVOIDANCE_FADE_MS}ms ease; }`;
+    root.appendChild(fadeStyle);
+  }
+  root.style.opacity = avoidanceOpacity === null ? "" : String(avoidanceOpacity);
 }
+
+ipcRenderer.on("window:avoidance", (_event, opacity) => {
+  avoidanceOpacity = typeof opacity === "number" ? opacity : null;
+  applyAvoidance();
+});
+window.addEventListener("DOMContentLoaded", applyAvoidance, { once: true });
 
 contextBridge.exposeInMainWorld("noteAPI", {
   getNote: (id) => ipcRenderer.invoke("note:get", id),
