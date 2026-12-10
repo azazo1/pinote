@@ -36,7 +36,7 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
     setIgnoreMouseEvents(value: boolean) { this.ignoring = value; },
     getBounds: () => ({ ...bounds }),
     setBounds: vi.fn((next: typeof bounds) => { bounds = { ...next }; }),
-    setMinimumSize() {}, setResizable() {}, setShape() {},
+    setMinimumSize() {}, setResizable() {}, setHasShadow() {},
     webContents: Object.assign(new EventEmitter(), { id: 8, send() {}, isDestroyed: () => false }),
   });
   const manager = new WindowManager(store, { isAppActive: () => true, getNativeFocusedWindow });

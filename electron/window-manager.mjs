@@ -35,18 +35,22 @@ const MACOS_WORKSPACE_OPTIONS = {
   skipTransformProcessType: true,
 };
 
-// Chromium 会按窗口当前的 DPI 把逻辑坐标换成原生窗口区域.
-const collapsedShapeScales = new WeakMap();
-function syncCollapsedShape(window, collapsed) {
-  if (process.platform !== "win32") return;
-  if (!collapsed) {
-    if (collapsedShapeScales.delete(window)) window.setShape([]);
+// Windows 收起后窗口本身就只剩标题条那么大, 用窗口阴影区分收起与展开两种形态.
+// 不用 setShape 裁切: 窗口区域按物理像素保存, 鼠标或分数缩放显示器之间切换时会算错,
+// 把便签右侧的按钮一起裁掉. 保留绘制与鼠标区域等于窗口本身就不会出现这种裁切.
+const collapsedShadowWindows = new WeakSet();
+export function syncCollapsedShadow(window, collapsed, platform = process.platform) {
+  if (platform !== "win32") return;
+  if (!window || window.isDestroyed()) return;
+  if (collapsed === collapsedShadowWindows.has(window)) return;
+  try {
+    window.setHasShadow(!collapsed);
+  } catch (error) {
+    log.warn("切换便签窗口阴影失败", { windowId: window.id, message: error instanceof Error ? error.message : "未知错误" });
     return;
   }
-  const { scaleFactor } = screen.getDisplayMatching(window.getBounds());
-  if (collapsedShapeScales.get(window) === scaleFactor) return;
-  collapsedShapeScales.set(window, scaleFactor);
-  window.setShape([{ x: 0, y: 0, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }]);
+  if (collapsed) collapsedShadowWindows.add(window);
+  else collapsedShadowWindows.delete(window);
 }
 
 export class WindowManager {
@@ -301,11 +305,7 @@ export class WindowManager {
       webPreferences: rendererPreferences(),
     };
     const window = new BrowserWindow(options);
-    if (process.platform === "win32") {
-      const refreshShape = () => syncCollapsedShape(window, this.store.getWindowState(note.id).collapsed);
-      refreshShape();
-      window.on("move", refreshShape);
-    }
+    syncCollapsedShadow(window, this.store.getWindowState(note.id).collapsed);
 
     this.windows.set(note.id, window);
     if (process.platform === "darwin") {
@@ -489,7 +489,7 @@ export class WindowManager {
           : { ...bounds, height: Math.max(state.bounds.height, bounds.height) },
         collapsed: true,
       });
-      syncCollapsedShape(window, true);
+      syncCollapsedShadow(window, true);
       window.setMinimumSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
       this.animateBounds(window, {
         x: bounds.x + bounds.width - COLLAPSED_WIDTH,
@@ -507,7 +507,7 @@ export class WindowManager {
         height: state.bounds.height,
       };
       this.store.updateWindow(id, { bounds: docked ? state.bounds : target, collapsed: false });
-      syncCollapsedShape(window, false);
+      syncCollapsedShadow(window, false);
       window.setResizable(this.wayland);
       this.animateBounds(window, target, WINDOW_ANIMATION_MS, () => {
         window.setMinimumSize(COLLAPSED_WIDTH, 180);
@@ -1643,7 +1643,7 @@ export class WindowManager {
     const target = state.collapsed
       ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
       : bounds;
-    syncCollapsedShape(window, state.collapsed);
+    syncCollapsedShadow(window, state.collapsed);
     window.setMinimumSize(COLLAPSED_WIDTH, state.collapsed ? COLLAPSED_HEIGHT : 180);
     window.setResizable(this.wayland && !state.collapsed);
     this.applyPinnedLevel(window, state.pinned);
