@@ -1,5 +1,5 @@
 import { history, historyKeymap, redo, selectAll, standardKeymap, undo } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
+import { deleteMarkupBackward, markdown } from "@codemirror/lang-markdown";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { emacsMotionTarget, type EmacsMotionKey } from "../editor/emacs-motion";
+import { markdownListEnterKeyBinding } from "../editor/markdown-list-enter";
 import { markdownListIndentKeyBinding } from "../editor/markdown-list-indent";
 import {
   markdownCodeBlockLines,
@@ -251,7 +252,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         doc: content,
         extensions: [
           history(),
-          markdown(),
+          markdown({ addKeymap: false }),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
           EditorState.tabSize.of(4),
@@ -260,7 +261,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             autocapitalize: "sentences",
             spellcheck: "true",
           }),
-          keymap.of([markdownListIndentKeyBinding, ...emacsKeymap, ...standardKeymap, ...historyKeymap]),
+          keymap.of([
+            markdownListEnterKeyBinding,
+            { key: "Backspace", run: deleteMarkupBackward },
+            markdownListIndentKeyBinding,
+            ...emacsKeymap,
+            ...standardKeymap,
+            ...historyKeymap,
+          ]),
           placeholder("写点什么"),
           markdownPreviewExtension(highlightedTagsRef),
           EditorView.updateListener.of((update) => {
