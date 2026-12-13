@@ -15,7 +15,7 @@ import {
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { emacsMotionTarget, type EmacsMotionKey } from "../editor/emacs-motion";
 import { markdownListEnterKeyBinding } from "../editor/markdown-list-enter";
-import { markdownListIndentKeyBinding } from "../editor/markdown-list-indent";
+import { backspaceMarkdownList, markdownListIndentKeyBinding } from "../editor/markdown-list-indent";
 import {
   markdownCodeBlockLines,
   markdownLinePreview,
@@ -263,6 +263,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           }),
           keymap.of([
             markdownListEnterKeyBinding,
+            { key: "Backspace", run: backspaceMarkdownList },
             { key: "Backspace", run: deleteMarkupBackward },
             markdownListIndentKeyBinding,
             ...emacsKeymap,

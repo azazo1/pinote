@@ -3,7 +3,7 @@ import type { KeyBinding } from "@codemirror/view";
 import { markdownCodeBlockLines } from "./markdown-preview";
 
 const INDENT_WIDTH = 4;
-const LIST_MARKER = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]{1,4}|$)/;
+const LIST_MARKER = /^([ \t]*)(?:[-+*](?:[ \t]+\[[ xX]\])?|\d{1,9}[.)])(?:[ \t]+|$)/;
 
 interface ListLineInfo {
   lineFrom: number;
@@ -79,6 +79,26 @@ function adjustIndent(direction: 1 | -1): StateCommand {
 
 export const indentMarkdownList = adjustIndent(1);
 export const dedentMarkdownList = adjustIndent(-1);
+
+export const backspaceMarkdownList: StateCommand = (target) => {
+  const { state, dispatch } = target;
+  const { main, ranges } = state.selection;
+  if (!main.empty || ranges.length !== 1) return false;
+
+  const line = state.doc.lineAt(main.head);
+  const match = LIST_MARKER.exec(line.text);
+  if (!match || main.head !== line.from + match[0].length) return false;
+  if (match[1]) return dedentMarkdownList(target);
+  if (markdownCodeBlockLines(state).has(line.number)) return false;
+
+  dispatch(state.update({
+    changes: { from: line.from, to: main.head },
+    selection: { anchor: line.from },
+    scrollIntoView: true,
+    userEvent: "delete.backward",
+  }));
+  return true;
+};
 
 export const markdownListIndentKeyBinding: KeyBinding = {
   key: "Tab",
