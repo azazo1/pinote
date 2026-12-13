@@ -1,5 +1,6 @@
 import { ArchiveRestore, ArrowUpRight, CircleCheckBig, Pin, Trash2 } from "lucide-react";
 import { useMemo, type CSSProperties } from "react";
+import { noteDateTitle } from "../lib/date-label";
 import type { NoteSummary } from "../types";
 import { noteColors } from "./ColorPicker";
 
@@ -79,7 +80,9 @@ function MainNoteRow({ note, deleting, updating, onOpen, onSetArchived, onDelete
             </span>
           )}
         </span>
-        <time dateTime={new Date(note.modifiedAt).toISOString()}>{modifiedLabel(note.modifiedAt)}</time>
+        <time dateTime={new Date(note.modifiedAt).toISOString()} title={noteDateTitle(note)}>
+          {modifiedLabel(note.modifiedAt)}
+        </time>
       </button>
       <div className="main-note-actions">
         <button

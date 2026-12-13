@@ -142,6 +142,7 @@ function noteSummary(id: string, title: string): NoteSummary {
     groupName: "",
     tags: [],
     archivedAt: null,
+    createdAt: 500,
     modifiedAt: 1_000,
     open: true,
     pinned: false,

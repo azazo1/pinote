@@ -9,7 +9,7 @@ import { NoteMenu } from "./components/NoteMenu";
 import { SyncPanel } from "./components/SyncPanel";
 import { TitleBar } from "./components/TitleBar";
 import { WindowResizeHandles } from "./components/WindowResizeHandles";
-import { dateLabel } from "./lib/date-label";
+import { dateLabel, noteDateTitle } from "./lib/date-label";
 import { combineTagSources, extractInlineTags, normalizeTags, reconcileInlineTags } from "./lib/note-metadata";
 import type { Note, PlatformCapabilities, SyncStatus, WindowBounds } from "./types";
 
@@ -509,7 +509,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
       {inlineShelf && !embedded && <InlineShelf activeId={note.id} />}
 
       <footer className="note-footer">
-        <time dateTime={new Date(note.modifiedAt).toISOString()}>{dateLabel(note.modifiedAt)}</time>
+        <time dateTime={new Date(note.modifiedAt).toISOString()} title={noteDateTitle(note)}>
+          {dateLabel(note.modifiedAt)}
+        </time>
         <div className="footer-actions">
           <IconButton
             icon={Tags}

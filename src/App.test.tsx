@@ -77,6 +77,7 @@ function activeNote(): Note {
     tags: [],
     archivedAt: null,
     revision: 1,
+    createdAt: 500,
     modifiedAt: 1_000,
     modifiedBy: "device-a",
     dirty: false,

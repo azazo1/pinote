@@ -7,6 +7,7 @@ export interface Note {
   tags: string[];
   archivedAt: number | null;
   revision: number;
+  createdAt: number;
   modifiedAt: number;
   modifiedBy: string;
   dirty: boolean;
@@ -25,6 +26,7 @@ export interface NoteSummary {
   groupName: string;
   tags: string[];
   archivedAt: number | null;
+  createdAt: number;
   modifiedAt: number;
   open: boolean;
   pinned: boolean;

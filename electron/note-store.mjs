@@ -5,7 +5,7 @@ import log from "electron-log/main.js";
 import { normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
 import { defaultShortcutBindings, normalizeShortcutBindings } from "./shortcut-settings.mjs";
 
-const CURRENT_VERSION = 11;
+const CURRENT_VERSION = 12;
 const DEFAULT_COLOR = "lemon";
 const NOTE_COLORS = new Set(["lemon", "mint", "coral", "sky", "paper"]);
 const DEFAULT_SHELF_PLACEMENT = Object.freeze({ x: 1, y: 0.5, edge: "right" });
@@ -72,6 +72,7 @@ export class NoteStore {
         groupName: note.groupName,
         tags: note.tags,
         archivedAt: note.archivedAt,
+        createdAt: note.createdAt,
         modifiedAt: note.modifiedAt,
         localOnly: this.isLocalOnly(note.id),
         open: this.getWindowState(note.id).open,
@@ -122,6 +123,7 @@ export class NoteStore {
       tags: [],
       archivedAt: null,
       revision: 0,
+      createdAt: now,
       modifiedAt: now,
       modifiedBy: this.state.deviceId,
       dirty: true,
@@ -314,6 +316,7 @@ export class NoteStore {
         tags: [...note.tags],
         archivedAt: note.archivedAt,
         baseRevision: note.revision,
+        createdAt: note.createdAt,
         modifiedAt: note.modifiedAt,
         modifiedBy: note.modifiedBy,
       })),
@@ -323,6 +326,10 @@ export class NoteStore {
 
   applySyncResponse(snapshot, request = {}) {
     if (!Array.isArray(snapshot?.notes) || !Array.isArray(snapshot?.deleted)) throw new Error("同步响应格式无效");
+    const invalidTime = (note) => !isCreationTime(note?.createdAt);
+    if (snapshot.notes.some(invalidTime) || (Array.isArray(snapshot.conflicts) && snapshot.conflicts.some(invalidTime))) {
+      throw new Error("同步响应中的便签创建时间无效, 请检查同步服务版本");
+    }
     const drafts = this.state.notes.filter((note) => this.isDraft(note.id));
     const localNotes = new Map(this.state.notes.filter((note) => !this.isDraft(note.id)).map((note) => [note.id, note]));
     const localDeleted = new Map(this.state.deleted.map((item) => [item.id, item]));
@@ -435,8 +442,13 @@ function createEmptyState(platform = process.platform) {
 function normalizeState(value, platform = process.platform) {
   const empty = createEmptyState(platform);
   const deviceId = typeof value?.deviceId === "string" ? value.deviceId : empty.deviceId;
+  const migratedAt = Date.now();
   const notes = Array.isArray(value?.notes)
-    ? value.notes.map((note) => normalizeContentNote({ ...note, markdown: note.markdown ?? note.content }, deviceId))
+    ? value.notes.map((note) => normalizeContentNote({
+      ...note,
+      markdown: note.markdown ?? note.content,
+      createdAt: isCreationTime(note.createdAt) ? note.createdAt : migratedAt,
+    }, deviceId))
     : [];
   const windows = {};
   const legacyDockState = value?.version === 4 && value?.groupDocked === true
@@ -506,6 +518,10 @@ function normalizePreferences(value, platform) {
   };
 }
 
+function isCreationTime(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
+}
+
 function normalizeContentNote(note, deviceId) {
   return {
     id: typeof note.id === "string" ? note.id : randomUUID(),
@@ -516,6 +532,7 @@ function normalizeContentNote(note, deviceId) {
     tags: normalizeTags(note.tags),
     archivedAt: normalizeArchivedAt(note.archivedAt),
     revision: Number.isInteger(note.revision) && note.revision >= 0 ? note.revision : 0,
+    createdAt: note.createdAt,
     modifiedAt: Number.isFinite(note.modifiedAt) ? note.modifiedAt : Number.isFinite(note.updatedAt) ? note.updatedAt : Date.now(),
     modifiedBy: typeof note.modifiedBy === "string" ? note.modifiedBy : deviceId,
     dirty: note.dirty !== false,

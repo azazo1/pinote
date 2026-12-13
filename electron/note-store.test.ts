@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NoteStore } from "./note-store.mjs";
 
 function testStorePath() {
@@ -200,7 +200,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(11);
+    expect(restored.state.version).toBe(12);
     expect(restored.state).not.toHaveProperty("groupDocked");
     expect(restored.state).not.toHaveProperty("dockMode");
     expect(restored.getDockState(first.id)).toBe("inline");
@@ -256,7 +256,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(11);
+    expect(restored.state.version).toBe(12);
     expect(restored.getShelfPlacement(101)).toEqual({ x: 1, y: 0.32, edge: "right" });
     expect(restored.state.shelf).not.toHaveProperty("positions");
   });
@@ -294,6 +294,30 @@ describe("NoteStore", () => {
     expect(store.getWindowState(local.id).open).toBe(false);
     expect(store.state.deleted).toEqual([]);
     await store.save();
+  });
+
+  it("在远端修改和重启后保留原始创建时间", async () => {
+    const dataPath = testStorePath();
+    const store = new NoteStore(dataPath);
+    await store.load();
+    const note = store.createNote();
+    expect(note.createdAt).toBe(note.modifiedAt);
+    const request = store.buildSyncRequest();
+    const change = request.changes[0];
+    expect(change.createdAt).toBe(note.createdAt);
+    const modifiedAt = note.modifiedAt + 5_000;
+    store.applySyncResponse({
+      notes: [{ ...change, revision: 2, markdown: "远端修改", modifiedAt }],
+      deleted: [],
+    }, request);
+    await store.save();
+
+    const restored = new NoteStore(dataPath);
+    await restored.load();
+    expect(restored.listSummaries()[0]).toMatchObject({ createdAt: note.createdAt, modifiedAt });
+    const invalid = { ...change, revision: 3, createdAt: null };
+    expect(() => restored.applySyncResponse({ notes: [invalid], deleted: [] })).toThrow();
+    expect(restored.getNote(note.id)).toMatchObject({ createdAt: note.createdAt, modifiedAt });
   });
 
   it("keeps an edit made while its previous version is syncing", async () => {
@@ -464,6 +488,7 @@ describe("NoteStore", () => {
       tags: ["同步"],
       archivedAt: null,
       revision: 1,
+      createdAt: 1_000,
       modifiedAt: Date.now(),
       modifiedBy: "remote-device",
     };
@@ -650,6 +675,31 @@ describe("NoteStore", () => {
     await store.save();
   });
 
+  it("旧便签统一使用迁移时间, 重启后保留创建时间和原有编辑时间", async () => {
+    const dataPath = testStorePath();
+    const legacy = new NoteStore(dataPath);
+    const first = legacy.createNote();
+    const second = legacy.createNote();
+    legacy.state.version = 11;
+    delete legacy.getNote(first.id).createdAt;
+    delete legacy.getNote(second.id).createdAt;
+    await legacy.save();
+
+    const migratedAt = first.modifiedAt + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(migratedAt);
+    try {
+      const migrated = new NoteStore(dataPath);
+      await migrated.load();
+      expect(migrated.getNote(first.id).createdAt).toBe(migratedAt);
+      expect(migrated.getNote(second.id).createdAt).toBe(migratedAt);
+    } finally {
+      clock.mockRestore();
+    }
+    const restored = new NoteStore(dataPath);
+    await restored.load();
+    expect(restored.getNote(first.id)).toMatchObject({ createdAt: migratedAt, modifiedAt: first.modifiedAt });
+  });
+
   it("loads legacy notes with empty metadata and active archive state", async () => {
     const dataPath = testStorePath();
     const legacy = new NoteStore(dataPath);
@@ -664,7 +714,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(11);
+    expect(restored.state.version).toBe(12);
     expect(restored.getNote(note.id)).toMatchObject({ groupName: "", tags: [], archivedAt: null });
   });
 
@@ -679,7 +729,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath, "linux");
     await restored.load();
 
-    expect(restored.state.version).toBe(11);
+    expect(restored.state.version).toBe(12);
     expect(restored.getPreferences()).toMatchObject({
       showMainOnLogin: true,
       closeMainToTray: true,

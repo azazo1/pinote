@@ -49,6 +49,7 @@ function activeNote(): NoteSummary {
     groupName: "",
     tags: [],
     archivedAt: null,
+    createdAt: 500,
     modifiedAt: 1_000,
     open: false,
     pinned: false,

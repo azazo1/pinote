@@ -48,6 +48,7 @@ fn change(id: &str, title: &str, markdown: &str, base_revision: i64, modified_at
         "tags": ["重要", "本周"],
         "archivedAt": null,
         "baseRevision": base_revision,
+        "createdAt": 500,
         "modifiedAt": modified_at,
         "modifiedBy": "device-a"
     })
@@ -131,14 +132,12 @@ async fn revisions_update_and_stale_changes_create_an_idempotent_conflict_copy()
     let directory = TempDir::new().expect("临时目录应创建成功");
     let app = test_app(&directory.path().join("pinote.db")).await;
 
-    let (status, created) = send_sync(
-        app.clone(),
-        TOKEN,
-        request(vec![change("note-1", "标题", "初稿", 0, 1_000)], Vec::new()),
-    )
-    .await;
+    let mut initial = change("note-1", "标题", "初稿", 0, 1_000);
+    initial["createdAt"] = json!(900);
+    let (status, created) = send_sync(app.clone(), TOKEN, request(vec![initial], Vec::new())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["notes"][0]["revision"], 1);
+    assert_eq!(created["notes"][0]["createdAt"], 900);
     assert_eq!(created["notes"][0]["groupName"], "工作");
     assert_eq!(created["notes"][0]["tags"], json!(["重要", "本周"]));
 
@@ -149,6 +148,7 @@ async fn revisions_update_and_stale_changes_create_an_idempotent_conflict_copy()
     )
     .await;
     assert_eq!(updated["notes"][0]["revision"], 2);
+    assert_eq!(updated["notes"][0]["createdAt"], 900);
 
     let stale_request = request(
         vec![change("note-1", "标题", "离线版本", 1, 3_000)],
@@ -207,6 +207,39 @@ async fn stale_deletion_preserves_newer_note_and_current_deletion_creates_tombst
 }
 
 #[tokio::test]
+async fn migration_sets_one_creation_time_for_existing_notes() {
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0001_initial.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO notes (id, title, markdown, color, revision, modified_at, modified_by) \
+         VALUES ('a', '', '', 'lemon', 1, 1000, 'a'), ('b', '', '', 'lemon', 2, 2000, 'b')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let before = now();
+    sqlx::raw_sql(include_str!("../migrations/0004_note_created_at.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = now();
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT created_at, modified_at FROM notes ORDER BY revision",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let created_at = rows[0].0;
+    assert!((before..=after).contains(&created_at));
+    assert_eq!(rows, [(created_at, 1000), (created_at, 2000)]);
+}
+
+#[tokio::test]
 async fn sqlite_data_and_migrations_survive_service_restart() {
     let directory = TempDir::new().expect("临时目录应创建成功");
     let database_path = directory.path().join("pinote.db");
@@ -241,6 +274,15 @@ async fn invalid_payload_is_rejected_without_mutating_snapshot() {
     });
     let (status, _) = send_sync(app.clone(), TOKEN, invalid).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut missing = change("note-1", "标题", "内容", 0, 1_000);
+    missing.as_object_mut().unwrap().remove("createdAt");
+    let mut null = missing.clone();
+    null["createdAt"] = Value::Null;
+    for invalid in [missing, null] {
+        let (status, _) = send_sync(app.clone(), TOKEN, request(vec![invalid], Vec::new())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
 
     let (_, snapshot) = send_sync(app, TOKEN, request(Vec::new(), Vec::new())).await;
     assert!(snapshot["notes"].as_array().unwrap().is_empty());
