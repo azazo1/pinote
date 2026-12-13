@@ -47,7 +47,7 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
   return { manager, window, store };
 }
 
-beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] }));
+beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] }));
 afterEach(() => vi.useRealTimers());
 
 describe("窗口操作与半透明避让", () => {
@@ -162,6 +162,24 @@ describe("窗口操作与半透明避让", () => {
     vi.advanceTimersByTime(1);
     expect(window.ignoring).toBe(false);
     expect(manager.getActiveWindow()).toBe(window);
+  });
+
+  it.each([50, 1_500])("侧边架避让 %i ms 后从头计算悬停时间", (duration) => {
+    const { manager, window } = setup();
+    manager.windows.clear();
+    manager.shelfWindow = window;
+    const expand = vi.spyOn(manager, "setShelfExpanded").mockResolvedValue(undefined);
+    manager.armShelfHoverExpansion();
+    vi.advanceTimersByTime(700);
+    manager.beginAvoidance();
+    vi.advanceTimersByTime(duration);
+    expect(expand).not.toHaveBeenCalled();
+
+    manager.endAvoidance();
+    vi.advanceTimersByTime(700);
+    expect(expand).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(expand).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("侧边架编辑和拖动期间受保护, 结束操作后重新半透明", () => {

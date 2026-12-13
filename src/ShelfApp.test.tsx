@@ -33,11 +33,29 @@ afterEach(() => {
   focusWorkspaceEditor.mockClear();
 });
 
-describe("ShelfApp repeat click guard", () => {
+describe("ShelfApp 展开状态", () => {
+  it("悬停不会自行展开, 点击后等待主进程确认", () => {
+    const installed = installNoteApi();
+    const view = render(<ShelfApp />);
+    const handle = view.container.querySelector<HTMLButtonElement>(".shelf-handle")!;
+    fireEvent.pointerOver(handle);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(installed.api.setShelfExpanded).not.toHaveBeenCalled();
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(handle);
+    expect(installed.api.setShelfExpanded).toHaveBeenCalledWith(true);
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+    act(() => installed.emitExpanded(true));
+    expect(handle.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("持续点击时续期并在点击停止后移除", () => {
+    const installed = installNoteApi();
     const view = render(<ShelfApp />);
 
     fireEvent.click(view.getByRole("button", { name: "展开侧边便签架" }));
+    act(() => installed.emitExpanded(true));
     const guard = view.container.querySelector<HTMLElement>(".shelf-repeat-click-guard");
     expect(guard).not.toBeNull();
 

@@ -6,7 +6,6 @@ import { NoteList } from "./components/NoteList";
 import { shouldStartShelfDrag } from "./lib/shelf-drag";
 import type { NoteSummary, ShelfPlacementEdge, ShelfWorkspaceMetrics, WindowBounds } from "./types";
 
-const SHELF_HOVER_EXPAND_DELAY_MS = 720;
 const SHELF_REPEAT_CLICK_IDLE_MS = 500;
 
 interface ShelfDrag {
@@ -40,7 +39,6 @@ export default function ShelfApp() {
     editorHeight: 300,
   });
   const workspaceRef = useRef<NoteWorkspaceHandle>(null);
-  const hoverTimer = useRef<number | null>(null);
   const repeatClickGuardTimer = useRef<number | null>(null);
   const drag = useRef<ShelfDrag | null>(null);
   const noteDragId = useRef<string | null>(null);
@@ -52,12 +50,6 @@ export default function ShelfApp() {
   const suppressClick = useRef(false);
   const moveFrame = useRef<number | null>(null);
   const pendingMove = useRef<{ deltaX: number; deltaY: number } | null>(null);
-
-  function cancelHover() {
-    if (hoverTimer.current === null) return;
-    window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = null;
-  }
 
   function clearRepeatClickGuard() {
     if (repeatClickGuardTimer.current !== null) {
@@ -74,22 +66,6 @@ export default function ShelfApp() {
       repeatClickGuardTimer.current = null;
       setRepeatClickGuard(false);
     }, SHELF_REPEAT_CLICK_IDLE_MS);
-  }
-
-  function expandShelf(protectFromRepeatClick = false) {
-    cancelHover();
-    if (protectFromRepeatClick) startRepeatClickGuard();
-    setExpanded(true);
-    void window.noteAPI.setShelfExpanded(true);
-  }
-
-  function scheduleExpand() {
-    window.noteAPI.cancelGroupHide();
-    if (drag.current || noteDragId.current || expanded || hoverTimer.current !== null) return;
-    hoverTimer.current = window.setTimeout(() => {
-      hoverTimer.current = null;
-      if (!drag.current) expandShelf();
-    }, SHELF_HOVER_EXPAND_DELAY_MS);
   }
 
   const dockedNotes = notes
@@ -155,6 +131,7 @@ export default function ShelfApp() {
 
     void window.noteAPI.listNotes(true).then(updateNotes);
     const offList = window.noteAPI.onNoteList(updateNotes);
+    // 悬停计时和展开许可都由主进程管理, 页面只显示已确认的状态.
     const offExpanded = window.noteAPI.onShelfExpanded((nextExpanded) => {
       setExpanded(nextExpanded);
       if (!nextExpanded) clearRepeatClickGuard();
@@ -183,13 +160,12 @@ export default function ShelfApp() {
 
   useEffect(() => {
     function cancelInteraction() {
-      cancelHover();
       clearDrag(true);
     }
 
     function onKeyDown(event: globalThis.KeyboardEvent) {
       if (event.key !== "Escape") return;
-      if (hoverTimer.current !== null || drag.current) event.preventDefault();
+      if (drag.current) event.preventDefault();
       cancelInteraction();
     }
 
@@ -198,7 +174,6 @@ export default function ShelfApp() {
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", cancelInteraction);
-      cancelHover();
       if (repeatClickGuardTimer.current !== null) window.clearTimeout(repeatClickGuardTimer.current);
       clearDrag();
     };
@@ -206,13 +181,9 @@ export default function ShelfApp() {
 
   function onHandlePointerDown(event: PointerEvent<HTMLButtonElement>, keepExpanded = false) {
     if (event.button !== 0 || !event.isPrimary || drag.current) return;
-    cancelHover();
     window.noteAPI.cancelGroupHide();
     suppressClick.current = false;
-    if (!keepExpanded) {
-      setExpanded(false);
-      void window.noteAPI.setShelfExpanded(false);
-    }
+    if (!keepExpanded) void window.noteAPI.setShelfExpanded(false);
     drag.current = {
       expandsOnClick: !keepExpanded,
       handle: event.currentTarget,
@@ -254,12 +225,12 @@ export default function ShelfApp() {
       suppressClick.current = false;
       return;
     }
-    expandShelf(true);
+    startRepeatClickGuard();
+    void window.noteAPI.setShelfExpanded(true);
   }
 
   function beginNoteDrag(id: string, screenX: number, screenY: number, sourceBounds: WindowBounds) {
     if (noteDragId.current) return;
-    cancelHover();
     window.noteAPI.cancelGroupHide();
     noteDragId.current = id;
     noteDragReady.current = false;
@@ -389,9 +360,8 @@ export default function ShelfApp() {
         "--shelf-editor-width": `${workspace.editorWidth}px`,
         "--shelf-editor-height": `${workspace.editorHeight}px`,
       } as CSSProperties}
-      onPointerEnter={scheduleExpand}
+      onPointerEnter={() => window.noteAPI.cancelGroupHide()}
       onPointerLeave={() => {
-        cancelHover();
         if (!drag.current && !noteDragId.current) window.noteAPI.hideGroup();
       }}
     >

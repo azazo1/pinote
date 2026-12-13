@@ -120,6 +120,7 @@ export class WindowManager {
   // 按住修饰键临时透明穿透; 正在编辑的展开便签保留显示和交互.
   beginAvoidance() {
     if (this.quitting) return false;
+    this.shelfHoverStartedAt = null;
     return this.avoidance.start();
   }
 
@@ -136,6 +137,7 @@ export class WindowManager {
 
   resumeAvoidance() {
     if (this.quitting) return false;
+    this.shelfHoverStartedAt = null;
     return this.avoidance.resume();
   }
 
@@ -1111,7 +1113,8 @@ export class WindowManager {
         this.shelfHoverStartedAt = null;
         return;
       }
-      const hovered = contains(shelf.getBounds(), screen.getCursorScreenPoint());
+      // 穿透时仍能读取全局鼠标位置, 但不累计悬停时间, 也不终止轮询.
+      const hovered = !this.avoidance.isTracking(shelf) && contains(shelf.getBounds(), screen.getCursorScreenPoint());
       if (hovered && !this.shelfMoveSession && !this.shelfNoteDragSession && this.moveSessions.size === 0) {
         this.shelfHoverStartedAt ??= Date.now();
         if (Date.now() - this.shelfHoverStartedAt >= SHELF_HOVER_EXPAND_DELAY_MS) {
@@ -1138,6 +1141,10 @@ export class WindowManager {
     this.shelfDropExpandTimer = setTimeout(() => {
       this.shelfDropExpandTimer = null;
       if (this.getDockMode() !== "shelf" || this.store.listDockedNotes("shelf").length === 0) return;
+      if (this.avoidance.isTracking(this.shelfWindow)) {
+        this.armShelfHoverExpansion();
+        return;
+      }
       this.setShelfExpanded(true);
       this.scheduleHideGroup();
     }, SHELF_HOVER_EXPAND_DELAY_MS);
