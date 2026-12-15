@@ -2,11 +2,11 @@ import { EditorSelection, type StateCommand } from "@codemirror/state";
 import type { KeyBinding } from "@codemirror/view";
 import { markdownCodeBlockLines } from "./markdown-preview";
 
-const LIST_LINE = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]{1,4}|$)/;
+const LIST_LINE = /^([ \t]*)([-+*](?:[ \t]+\[[ xX]\])?|\d{1,9}[.)])([ \t]{1,4}|$)/;
 
 function nextMarker(marker: string) {
   const ordered = /^(\d{1,9})([.)])$/.exec(marker);
-  if (!ordered) return marker;
+  if (!ordered) return marker.replace(/\[[xX]\]$/, "[ ]");
   return `${Number(ordered[1]) + 1}${ordered[2]}`;
 }
 

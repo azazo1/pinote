@@ -43,6 +43,39 @@ describe("Markdown list enter", () => {
     expect(runCommand("- a\n- ", 6)).toEqual({ handled: true, doc: "- a\n", cursor: 4 });
   });
 
+  it.each([
+    ["- [ ]", "- [ ]"],
+    ["- [x]", "- [ ]"],
+    ["+ [X]", "+ [ ]"],
+    ["* [ ]", "* [ ]"],
+    ["    - [x]", "    - [ ]"],
+  ])("续写任务项 %s 并重置勾选状态", (marker, next) => {
+    const doc = `${marker} task`;
+    const expected = `${doc}\n${next} `;
+    expect(runCommand(doc)).toEqual({ handled: true, doc: expected, cursor: expected.length });
+  });
+
+  it.each(["- [ ] ", "- [x]", "    - [X] \t"])("空任务项 %s 按回车退出列表", (doc) => {
+    const indent = /^ */.exec(doc)![0];
+    expect(runCommand(doc)).toEqual({ handled: true, doc: indent, cursor: indent.length });
+  });
+
+  it("在任务内容中间换行时保留后半部分并重置勾选状态", () => {
+    expect(runCommand("- [x] first second", 11)).toEqual({
+      handled: true,
+      doc: "- [x] first\n- [ ]  second",
+      cursor: 18,
+    });
+  });
+
+  it("光标在任务标记内部时不续写列表", () => {
+    expect(runCommand("- [ ] task", 3).handled).toBe(false);
+  });
+
+  it("方括号内容不是任务标记时按普通列表续写", () => {
+    expect(runCommand("- [link] task")).toEqual({ handled: true, doc: "- [link] task\n- ", cursor: 16 });
+  });
+
   it("leaves Enter alone outside lists", () => {
     const doc = "plain text";
     expect(runCommand(doc).handled).toBe(false);
