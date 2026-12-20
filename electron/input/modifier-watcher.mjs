@@ -13,6 +13,7 @@ export const AVOIDANCE_HOLD_DELAY_MS = 60;
 export const AVOIDANCE_RELEASE_DEBOUNCE_MS = 90;
 // 两次按下之间的最小/最大间隔: 太短视为轮询抖动, 太长不算双击.
 export const AVOIDANCE_MIN_TAP_GAP_MS = 100;
+const AVOIDANCE_HOOK_MIN_TAP_GAP_MS = 35;
 export const AVOIDANCE_DOUBLE_TAP_MS = 300;
 // 双击进入"保持避让"后, 这么久没有再次双击就自动取消.
 export const AVOIDANCE_LATCH_TIMEOUT_MS = 30_000;
@@ -41,7 +42,7 @@ export class ModifierWatcher {
     logger = { info() {}, warn() {} },
     holdDelayMs = AVOIDANCE_HOLD_DELAY_MS,
     releaseDebounceMs = AVOIDANCE_RELEASE_DEBOUNCE_MS,
-    minTapGapMs = AVOIDANCE_MIN_TAP_GAP_MS,
+    minTapGapMs = platform === "darwin" ? AVOIDANCE_MIN_TAP_GAP_MS : AVOIDANCE_HOOK_MIN_TAP_GAP_MS,
     doubleTapMs = AVOIDANCE_DOUBLE_TAP_MS,
     latchTimeoutMs = AVOIDANCE_LATCH_TIMEOUT_MS,
     latchTimeoutEnabled = true,

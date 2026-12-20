@@ -23,6 +23,8 @@ interface TitleBarProps {
 
 export function TitleBar(props: TitleBarProps) {
   const lastGestureWasDrag = useRef(false);
+  const moveFrame = useRef<number | null>(null);
+  const pendingMove = useRef<{ x: number; y: number; pointerX: number; pointerY: number } | null>(null);
   const drag = useRef<{
     pointerId: number;
     pointerX: number;
@@ -77,19 +79,34 @@ export function TitleBar(props: TitleBarProps) {
       event.preventDefault();
       props.onEmbeddedDragMove?.(event.screenX, event.screenY);
     } else {
-      window.noteAPI.moveWindow(
-        props.noteId,
-        current.windowX + dx,
-        current.windowY + dy,
-        event.screenX,
-        event.screenY,
-      );
+      pendingMove.current = {
+        x: current.windowX + dx,
+        y: current.windowY + dy,
+        pointerX: event.screenX,
+        pointerY: event.screenY,
+      };
+      if (moveFrame.current === null) {
+        moveFrame.current = window.requestAnimationFrame(flushMove);
+      }
+    }
+  }
+
+  function flushMove() {
+    if (moveFrame.current !== null) {
+      window.cancelAnimationFrame(moveFrame.current);
+      moveFrame.current = null;
+    }
+    const next = pendingMove.current;
+    pendingMove.current = null;
+    if (next) {
+      window.noteAPI.moveWindow(props.noteId, next.x, next.y, next.pointerX, next.pointerY);
     }
   }
 
   function finishPointerDrag(event: PointerEvent<HTMLElement>) {
     const current = drag.current;
     if (props.nativeDrag || !current || current.pointerId !== event.pointerId) return;
+    if (!props.embedded && current.moved) flushMove();
     lastGestureWasDrag.current = current.moved;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -108,8 +125,11 @@ export function TitleBar(props: TitleBarProps) {
       onPointerUp={finishPointerDrag}
       onPointerCancel={finishPointerDrag}
       onLostPointerCapture={finishPointerDrag}
-      onDoubleClick={() => {
-        if (!lastGestureWasDrag.current) props.onCollapse();
+      onDoubleClick={(event) => {
+        const target = event.target;
+        if (!lastGestureWasDrag.current && !(target instanceof Element && target.closest("button, input, textarea"))) {
+          props.onCollapse();
+        }
       }}
     >
       <span className="collapsed-title">{props.title || "无标题"}</span>

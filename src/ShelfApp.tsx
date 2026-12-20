@@ -45,6 +45,8 @@ export default function ShelfApp() {
   const noteDragReady = useRef(false);
   const noteDragReleasePending = useRef(false);
   const pendingNoteDragMove = useRef<{ id: string; screenX: number; screenY: number } | null>(null);
+  const queuedNoteDragMove = useRef<{ id: string; screenX: number; screenY: number } | null>(null);
+  const noteDragFrame = useRef<number | null>(null);
   const noteDragExited = useRef(false);
   const noteDropIndex = useRef<number | null>(null);
   const suppressClick = useRef(false);
@@ -261,7 +263,20 @@ export default function ShelfApp() {
       pendingNoteDragMove.current = { id, screenX, screenY };
       return;
     }
-    sendNoteDragMove(id, screenX, screenY);
+    queuedNoteDragMove.current = { id, screenX, screenY };
+    if (noteDragFrame.current === null) {
+      noteDragFrame.current = window.requestAnimationFrame(flushNoteDragMove);
+    }
+  }
+
+  function flushNoteDragMove() {
+    if (noteDragFrame.current !== null) {
+      window.cancelAnimationFrame(noteDragFrame.current);
+      noteDragFrame.current = null;
+    }
+    const next = queuedNoteDragMove.current;
+    queuedNoteDragMove.current = null;
+    if (next) sendNoteDragMove(next.id, next.screenX, next.screenY);
   }
 
   function sendNoteDragMove(id: string, screenX: number, screenY: number) {
@@ -282,6 +297,7 @@ export default function ShelfApp() {
   }
 
   function finishNoteDrag(id: string) {
+    flushNoteDragMove();
     const dropIndex = noteDropIndex.current;
     if (dropIndex !== null) {
       setShelfOrder((current) => {
@@ -295,10 +311,15 @@ export default function ShelfApp() {
   }
 
   function clearNoteDragState() {
+    if (noteDragFrame.current !== null) {
+      window.cancelAnimationFrame(noteDragFrame.current);
+      noteDragFrame.current = null;
+    }
     noteDragId.current = null;
     noteDragReady.current = false;
     noteDragReleasePending.current = false;
     pendingNoteDragMove.current = null;
+    queuedNoteDragMove.current = null;
     noteDragExited.current = false;
     noteDropIndex.current = null;
     setDraggingNoteId(null);
