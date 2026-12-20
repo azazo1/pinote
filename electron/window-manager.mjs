@@ -619,8 +619,9 @@ export class WindowManager {
       return true;
     }
     if (session.returning) return true;
-    // 拖动只更新位置, 保留原生窗口尺寸, 避免 Windows 每帧重置无边框窗口区域.
-    window.setPosition(snapped.x, snapped.y);
+    // Windows 移动无边框窗口时可能返回瞬时尺寸, 因此写回拖动开始时锁定的宽高.
+    if (process.platform === "win32") window.setBounds(session.fullBounds, false);
+    else window.setPosition(snapped.x, snapped.y);
     return true;
   }
 

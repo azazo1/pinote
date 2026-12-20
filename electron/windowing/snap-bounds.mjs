@@ -1,4 +1,4 @@
-export const SNAP_THRESHOLD = 10;
+export const SNAP_THRESHOLD = 16;
 
 export function snapBounds(bounds, targets, workArea, threshold = SNAP_THRESHOLD) {
   const right = bounds.x + bounds.width;
