@@ -36,23 +36,6 @@ function Get-GitOutput {
     return $text
 }
 
-function Select-VersionTag {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Tags
-    )
-
-    $lines = $Tags -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
-    if ($TagPrefix) {
-        $prefixed = $lines | Where-Object { $_.StartsWith($TagPrefix) } | Select-Object -First 1
-        if ($prefixed) {
-            return $prefixed
-        }
-    }
-
-    return $lines | Select-Object -First 1
-}
-
 # 用 package.json 的结构化字段读取稳定包版本, 不要正则扫清单文件.
 function Read-PackageVersion {
     $manifestPath = Join-Path $root "package.json"
@@ -88,11 +71,8 @@ function Strip-TagPrefix {
 }
 
 $fallbackTag = "$TagPrefix$(Read-PackageVersion)"
-$exactTag = $null
-$tags = Get-GitOutput -GitArgs @("tag", "--points-at", "HEAD")
-if ($tags) {
-    $exactTag = Select-VersionTag -Tags $tags
-}
+# 精确匹配也只接受版本标签, 避免把固定的 dev-latest 当成版本号.
+$exactTag = Get-GitOutput -GitArgs @("describe", "--tags", "--exact-match", "--match", "$TagPrefix*", "HEAD")
 
 if ($exactTag) {
     $tag = $exactTag

@@ -28,26 +28,6 @@ git_output() {
   printf '%s\n' "$output"
 }
 
-select_version_tag() {
-  local tags="$1"
-  local line
-  if [[ -n "$TAG_PREFIX" ]]; then
-    while IFS= read -r line; do
-      if [[ "$line" == "$TAG_PREFIX"* ]]; then
-        printf '%s\n' "$line"
-        return 0
-      fi
-    done <<< "$tags"
-  fi
-  while IFS= read -r line; do
-    if [[ -n "$line" ]]; then
-      printf '%s\n' "$line"
-      return 0
-    fi
-  done <<< "$tags"
-  return 1
-}
-
 # 用 package.json 的结构化字段读取稳定包版本, 不要正则扫清单文件.
 read_package_version() {
   jq -er '.version' package.json
@@ -72,10 +52,8 @@ strip_tag_prefix() {
 
 fallback_tag="${TAG_PREFIX}$(read_package_version)"
 
-exact_tag=""
-if tags="$(git_output tag --points-at HEAD)"; then
-  exact_tag="$(select_version_tag "$tags" || true)"
-fi
+# 精确匹配也只接受版本标签, 避免把固定的 dev-latest 当成版本号.
+exact_tag="$(git_output describe --tags --exact-match --match "${TAG_PREFIX}*" HEAD || true)"
 
 if [[ -n "$exact_tag" ]]; then
   tag="$exact_tag"

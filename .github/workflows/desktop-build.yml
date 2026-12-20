@@ -255,14 +255,18 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: 下载全部平台产物
+      - &download-artifacts
+        name: 下载全部平台产物
         uses: actions/download-artifact@v8
         with:
           pattern: pinote-*
           path: release-artifacts
           merge-multiple: true
 
-      - name: 生成校验和
+      - &verify-artifacts
+        name: 校验全部平台产物并生成校验和
+        env:
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -276,6 +280,15 @@ jobs:
             exit 1
           fi
 
+          for arch in x86_64 aarch64; do
+            for suffix in "linux-$arch.tar.gz" "windows-$arch.zip" "macos-$arch.dmg"; do
+              file="pinote-$BUILD_VERSION-$suffix"
+              if [[ ! -s "$file" ]]; then
+                echo "缺少当前构建的非空归档: $file" >&2
+                exit 1
+              fi
+            done
+          done
           sha256sum "${archives[@]}" > SHA256SUMS
           cat SHA256SUMS
 
@@ -377,9 +390,9 @@ jobs:
             exit 1
           fi
 
-          prerelease_args=()
-          if [[ "$VERSION" == *-* ]]; then
-            prerelease_args+=(--prerelease)
+          prerelease=false
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-] ]]; then
+            prerelease=true
           fi
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
@@ -387,12 +400,90 @@ jobs:
               --verify-tag \
               --title "Pinote v$VERSION" \
               --notes-file release-notes.md \
-              "${prerelease_args[@]}"
+              --prerelease="$prerelease"
             gh release upload "$TAG_NAME" "${assets[@]}" --clobber
           else
             gh release create "$TAG_NAME" "${assets[@]}" \
               --verify-tag \
               --title "Pinote v$VERSION" \
               --notes-file release-notes.md \
-              "${prerelease_args[@]}"
+              --prerelease="$prerelease"
+          fi
+
+  prerelease:
+    name: 更新滚动预发布
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && !github.event.deleted && needs.version.outputs.is_release == 'false'
+    needs: [version, test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-rolling-prerelease
+      cancel-in-progress: false
+    steps:
+      - *download-artifacts
+      - *verify-artifacts
+
+      - name: 发布最新分支构建
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          BUILD_VERSION: ${{ needs.version.outputs.build_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd release-artifacts
+          archives=(pinote-*.tar.gz pinote-*.zip pinote-*.dmg)
+          assets=("${archives[@]}" SHA256SUMS)
+          if (( ${#assets[@]} != 7 )) || [[ ! -s SHA256SUMS ]]; then
+            echo "预期 6 个归档和 1 份校验和" >&2
+            exit 1
+          fi
+
+          # 排队和构建期间可能有新推送, 发布前再次核对分支 HEAD.
+          heads="$(gh api --paginate "repos/$GH_REPO/commits/$COMMIT/branches-where-head" --jq '.[].name')"
+          if ! grep -Fxq -- "$BRANCH" <<< "$heads"; then
+            echo "::notice::$COMMIT 已不是分支 HEAD, 跳过预发布"
+            exit 0
+          fi
+
+          tag=dev-latest
+          {
+            echo "分支 \`$BRANCH\` 的滚动预发布. 后续分支推送会替换这里的产物."
+            echo
+            echo "- 提交: [\`${COMMIT:0:7}\`]($GITHUB_SERVER_URL/$GH_REPO/commit/$COMMIT)"
+            echo "- 构建版本: \`v$BUILD_VERSION\`"
+            echo
+            echo "\`$tag\` 标签固定在首次发布的提交上. 下载产物对应的提交请以上方链接为准."
+            echo
+            echo "<!-- desktop-build-run: $GITHUB_RUN_NUMBER -->"
+          } > ../prerelease-notes.md
+          options=(--title "Pinote 最新构建 v$BUILD_VERSION" --notes-file ../prerelease-notes.md --prerelease --latest=false)
+
+          if previous="$(gh release view "$tag" --json body,assets)"; then
+            # 跨分支时两个提交都可能仍是 HEAD, 用原始运行编号拦截慢构建和旧运行的重试.
+            previous_run="$(jq -r '.body // ""' <<< "$previous" | sed -n 's/^<!-- desktop-build-run: \([0-9]*\) -->$/\1/p')"
+            if [[ -n "$previous_run" && "$previous_run" -gt "$GITHUB_RUN_NUMBER" ]]; then
+              echo "::notice::已有更新的构建 $previous_run, 跳过预发布"
+              exit 0
+            fi
+
+            # 整套归档上传成功后才替换校验和, 更新说明并清理旧产物.
+            gh release upload "$tag" "${archives[@]}" --clobber
+            gh release upload "$tag" SHA256SUMS --clobber
+            gh release edit "$tag" "${options[@]}" --draft=false
+            old_names="$(jq -r '.assets[].name' <<< "$previous")"
+            while IFS= read -r name; do
+              [[ -n "$name" ]] || continue
+              if ! printf '%s\n' "${assets[@]}" | grep -Fxq -- "$name"; then
+                gh release delete-asset "$tag" "$name" --yes
+              fi
+            done <<< "$old_names"
+          else
+            # 只在首次创建时指定提交, gh 上传完全部文件后再公开发布.
+            gh release create "$tag" --target "$COMMIT" "${options[@]}" "${assets[@]}"
           fi
