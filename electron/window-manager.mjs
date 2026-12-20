@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from "electron";
+import { app, BrowserWindow, screen, systemPreferences } from "electron";
 import log from "electron-log/main.js";
 import { AvoidanceService } from "./avoidance-service.mjs";
 import { collectAvoidanceTargets } from "./windowing/avoidance-targets.mjs";
@@ -8,7 +8,7 @@ import { loadRenderer, rendererPreferences } from "./renderer-host.mjs";
 import { isPointNearBounds, SHELF_DOCK_PROXIMITY } from "./windowing/shelf-proximity.mjs";
 import { snapBounds } from "./windowing/snap-bounds.mjs";
 import { shelfWorkspaceLayout } from "./windowing/shelf-workspace-bounds.mjs";
-import { findVerticalFollowers } from "./windowing/vertical-stack.mjs";
+import { advanceVerticalTrail, findVerticalFollowers } from "./windowing/vertical-stack.mjs";
 
 const COLLAPSED_HEIGHT = 22;
 const COLLAPSED_WIDTH = 253;
@@ -78,6 +78,7 @@ export class WindowManager {
     this.shelfHostedNoteId = null;
     this.resizeSessions = new Map();
     this.moveSessions = new Map();
+    this.runningTrails = new Set();
     this.shelfNoteDragSession = null;
     this.transitioningNotes = new Set();
     this.discardingDrafts = new Set();
@@ -212,6 +213,7 @@ export class WindowManager {
     this.finishShelfNoteDrag(false);
     this.cancelShelfHoverExpansion();
     this.cancelShelfDropExpansion();
+    for (const session of this.runningTrails) this.tickVerticalTrail(session, true);
     this.avoidance.dispose();
     const pendingWindowIds = new Set([...this.boundsSaveTimers.keys(), ...this.resizeSessions.keys()]);
     for (const id of pendingWindowIds) this.flushPendingBounds(id);
@@ -521,6 +523,21 @@ export class WindowManager {
     log.info(collapsed ? "已收起便签" : "已展开便签", { id });
   }
 
+  verticalFollowers(id, bounds) {
+    if (!this.store.getWindowState(id).collapsed || this.store.isDocked(id)) return [];
+    const displayId = screen.getDisplayMatching(bounds).id;
+    const candidates = [];
+    for (const [key, window] of this.windows) {
+      if (key === id || window.isDestroyed() || !window.isVisible()
+        || this.moveSessions.has(key) || this.animatingWindows.has(window.id)
+        || !this.store.getWindowState(key).collapsed || this.store.isDocked(key)) continue;
+      const other = window.getBounds();
+      if (screen.getDisplayMatching(other).id !== displayId) continue;
+      candidates.push({ id: key, window, windowId: window.id, bounds: other, dx: 0, dy: 0 });
+    }
+    return findVerticalFollowers(bounds, candidates);
+  }
+
   beginMove(id, sender) {
     const window = this.windows.get(id);
     if (
@@ -531,21 +548,16 @@ export class WindowManager {
     ) return false;
     // 用户开始拖动时恢复显示, 保留拖动期间的可见性.
     this.avoidance.restore(window);
+    // 连续拖动同一列时, 先结束上一次尚未追齐的尾迹, 避免两次拖动争用窗口.
+    for (const previous of this.runningTrails) {
+      if (previous.id === id || previous.followers.some((item) => item.id === id)) {
+        this.tickVerticalTrail(previous, true);
+      }
+    }
     const fullBounds = window.getBounds();
-    const followers = findVerticalFollowers(
-      fullBounds,
-      [...this.windows]
-        .filter(([otherId, otherWindow]) => (
-          otherId !== id
-          && !otherWindow.isDestroyed()
-          && otherWindow.isVisible()
-          && !this.store.isDocked(otherId)
-          && String(screen.getDisplayMatching(otherWindow.getBounds()).id)
-            === String(screen.getDisplayMatching(fullBounds).id)
-        ))
-        .map(([otherId, otherWindow]) => ({ id: otherId, window: otherWindow, bounds: otherWindow.getBounds() })),
-    );
+    const followers = this.verticalFollowers(id, fullBounds);
     this.moveSessions.set(id, {
+      id,
       senderId: sender.id,
       nearShelf: false,
       previewing: false,
@@ -554,6 +566,7 @@ export class WindowManager {
       startBounds: fullBounds,
       fullBounds,
       followers,
+      reducedMotion: followers.length > 0 && systemPreferences.getAnimationSettings().prefersReducedMotion,
     });
     this.cancelAnimation(window);
     this.cancelPendingBounds(id);
@@ -600,12 +613,12 @@ export class WindowManager {
       if (!session.previewing) this.beginShelfDockPreview(id, window, session);
       return true;
     }
+    this.moveVerticalFollowers(session);
     if (session.previewing) {
       this.returnFromShelfDockPreview(id, window, session);
       return true;
     }
     if (session.returning) return true;
-    this.moveVerticalFollowers(session);
     // Windows 移动无边框窗口时可能返回瞬时尺寸, 因此写回拖动开始时锁定的宽高.
     if (process.platform === "win32") window.setBounds(session.fullBounds, false);
     else window.setPosition(snapped.x, snapped.y);
@@ -617,6 +630,11 @@ export class WindowManager {
     if (session?.senderId !== sender.id) return false;
     this.moveSessions.delete(id);
     this.avoidance.requestSync();
+    if (!this.runningTrails.has(session)) {
+      for (const item of session.followers) {
+        if (this.boundsSaveTimers.has(item.id)) this.flushPendingBounds(item.id);
+      }
+    }
     if (session.nearShelf && !this.store.isDocked(id)) {
       const docked = this.dockNote(id, { animate: true, persist: false });
       if (docked) log.info("移动便签在侧边球附近松手后已自动收纳", { id });
@@ -626,7 +644,6 @@ export class WindowManager {
       session.released = true;
       return true;
     }
-    this.finishVerticalFollowers(session);
     this.flushPendingBounds(id);
     this.armShelfHoverExpansion();
     this.scheduleHideGroup();
@@ -634,30 +651,56 @@ export class WindowManager {
   }
 
   moveVerticalFollowers(session) {
-    const deltaX = session.fullBounds.x - session.startBounds.x;
-    const deltaY = session.fullBounds.y - session.startBounds.y;
-    session.followers.forEach((follower, index) => {
-      if (!follower.window || follower.window.isDestroyed()) return;
-      const followFactor = Math.max(0.45, 0.82 - index * 0.1);
-      follower.window.setPosition(
-        Math.round(follower.bounds.x + deltaX * followFactor),
-        Math.round(follower.bounds.y + deltaY * followFactor),
-      );
-    });
+    if (!session.followers.length || sameBounds(session.trailTarget ?? session.startBounds, session.fullBounds)) return;
+    // 侧边收纳预览只作用于被拖动的便签, 队尾追至最后一个普通拖动位置.
+    session.trailTarget = session.fullBounds;
+    if (this.runningTrails.has(session)) return;
+    this.runningTrails.add(session);
+    for (const { id, window } of session.followers) {
+      if (window.isDestroyed() || this.animations.has(window.id)) continue;
+      this.cancelPendingBounds(id);
+      this.avoidance.restore(window, "animation");
+      this.animatingWindows.add(window.id);
+    }
+    session.lastFrame = performance.now();
+    if (session.reducedMotion) this.tickVerticalTrail(session, true);
+    else session.frame = setTimeout(() => this.tickVerticalTrail(session), ANIMATION_FRAME_MS);
   }
 
-  finishVerticalFollowers(session) {
-    const deltaX = session.fullBounds.x - session.startBounds.x;
-    const deltaY = session.fullBounds.y - session.startBounds.y;
-    session.followers.forEach((follower) => {
-      if (!follower.window || follower.window.isDestroyed()) return;
-      const target = {
-        ...follower.bounds,
-        x: follower.bounds.x + deltaX,
-        y: follower.bounds.y + deltaY,
-      };
-      this.animateBounds(follower.window, target, WINDOW_ANIMATION_MS, () => this.persistBounds(follower.id));
-    });
+  tickVerticalTrail(session, finish = false) {
+    if (finish) clearTimeout(session.frame);
+    const now = performance.now();
+    const moving = advanceVerticalTrail(
+      session.followers,
+      session.trailTarget.x - session.startBounds.x,
+      session.trailTarget.y - session.startBounds.y,
+      finish ? Infinity : now - session.lastFrame,
+    );
+    session.lastFrame = now;
+    for (const item of session.followers) {
+      const { id, window, bounds } = item;
+      if (window.isDestroyed() || !window.isVisible() || this.animations.has(window.id)
+        || this.store.isDocked(id) || !this.store.getWindowState(id).collapsed) continue;
+      const x = bounds.x + Math.round(item.dx);
+      const y = bounds.y + Math.round(item.dy);
+      if (x === item.x && y === item.y) continue;
+      item.x = x;
+      item.y = y;
+      window.setPosition(x, y);
+    }
+    if (moving) {
+      session.frame = setTimeout(() => this.tickVerticalTrail(session), ANIMATION_FRAME_MS);
+      return;
+    }
+    this.runningTrails.delete(session);
+    for (const { id, window, windowId } of session.followers) {
+      if (this.animations.has(windowId)) continue;
+      this.animatingWindows.delete(windowId);
+      if (window.isDestroyed() || !this.store.getWindowState(id).collapsed) continue;
+      if (this.moveSessions.get(session.id) === session && !this.quitting) this.schedulePersistBounds(id);
+      else this.flushPendingBounds(id);
+    }
+    this.avoidance.requestSync();
   }
 
   enableWindowFocus(id, sender) {

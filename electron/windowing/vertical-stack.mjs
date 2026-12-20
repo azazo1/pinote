@@ -1,5 +1,25 @@
 const ALIGNMENT_TOLERANCE = 10;
 const GAP_TOLERANCE = 10;
+const FOLLOW_TIME_MS = 38;
+
+// 传递上一张的实时位移, 不传递它的绝对坐标, 这样追齐后仍保留原来的行距.
+export function advanceVerticalTrail(followers, dx, dy, elapsedMs) {
+  const decay = Math.exp(-elapsedMs / FOLLOW_TIME_MS);
+  let moving = false;
+  for (const follower of followers) {
+    // 快速下拖时限制相邻行的压缩量, 避免收起的标题条互相盖住.
+    const lagX = Math.max(-64, Math.min(64, (follower.dx - dx) * decay));
+    const lagY = Math.max(-6, Math.min(24, (follower.dy - dy) * decay));
+    if (Math.abs(lagX) > 0.25 || Math.abs(lagY) > 0.25) {
+      dx += lagX;
+      dy += lagY;
+      moving = true;
+    }
+    follower.dx = dx;
+    follower.dy = dy;
+  }
+  return moving;
+}
 
 export function findVerticalFollowers(leader, candidates) {
   const followers = [];
