@@ -8,6 +8,7 @@ import { loadRenderer, rendererPreferences } from "./renderer-host.mjs";
 import { isPointNearBounds, SHELF_DOCK_PROXIMITY } from "./windowing/shelf-proximity.mjs";
 import { snapBounds } from "./windowing/snap-bounds.mjs";
 import { shelfWorkspaceLayout } from "./windowing/shelf-workspace-bounds.mjs";
+import { findVerticalFollowers } from "./windowing/vertical-stack.mjs";
 
 const COLLAPSED_HEIGHT = 22;
 const COLLAPSED_WIDTH = 253;
@@ -530,13 +531,29 @@ export class WindowManager {
     ) return false;
     // 用户开始拖动时恢复显示, 保留拖动期间的可见性.
     this.avoidance.restore(window);
+    const fullBounds = window.getBounds();
+    const followers = findVerticalFollowers(
+      fullBounds,
+      [...this.windows]
+        .filter(([otherId, otherWindow]) => (
+          otherId !== id
+          && !otherWindow.isDestroyed()
+          && otherWindow.isVisible()
+          && !this.store.isDocked(otherId)
+          && String(screen.getDisplayMatching(otherWindow.getBounds()).id)
+            === String(screen.getDisplayMatching(fullBounds).id)
+        ))
+        .map(([otherId, otherWindow]) => ({ id: otherId, window: otherWindow, bounds: otherWindow.getBounds() })),
+    );
     this.moveSessions.set(id, {
       senderId: sender.id,
       nearShelf: false,
       previewing: false,
       returning: false,
       released: false,
-      fullBounds: window.getBounds(),
+      startBounds: fullBounds,
+      fullBounds,
+      followers,
     });
     this.cancelAnimation(window);
     this.cancelPendingBounds(id);
@@ -568,6 +585,7 @@ export class WindowManager {
     const targets = [];
     for (const [otherId, otherWindow] of this.windows) {
       if (otherId === id || otherWindow.isDestroyed() || !otherWindow.isVisible()) continue;
+      if (session.followers.some((follower) => follower.id === otherId)) continue;
       if (this.store.isDocked(otherId)) continue;
       const bounds = otherWindow.getBounds();
       const otherDisplay = screen.getDisplayMatching(bounds);
@@ -587,6 +605,7 @@ export class WindowManager {
       return true;
     }
     if (session.returning) return true;
+    this.moveVerticalFollowers(session);
     // Windows 移动无边框窗口时可能返回瞬时尺寸, 因此写回拖动开始时锁定的宽高.
     if (process.platform === "win32") window.setBounds(session.fullBounds, false);
     else window.setPosition(snapped.x, snapped.y);
@@ -607,10 +626,38 @@ export class WindowManager {
       session.released = true;
       return true;
     }
+    this.finishVerticalFollowers(session);
     this.flushPendingBounds(id);
     this.armShelfHoverExpansion();
     this.scheduleHideGroup();
     return true;
+  }
+
+  moveVerticalFollowers(session) {
+    const deltaX = session.fullBounds.x - session.startBounds.x;
+    const deltaY = session.fullBounds.y - session.startBounds.y;
+    session.followers.forEach((follower, index) => {
+      if (!follower.window || follower.window.isDestroyed()) return;
+      const followFactor = Math.max(0.45, 0.82 - index * 0.1);
+      follower.window.setPosition(
+        Math.round(follower.bounds.x + deltaX * followFactor),
+        Math.round(follower.bounds.y + deltaY * followFactor),
+      );
+    });
+  }
+
+  finishVerticalFollowers(session) {
+    const deltaX = session.fullBounds.x - session.startBounds.x;
+    const deltaY = session.fullBounds.y - session.startBounds.y;
+    session.followers.forEach((follower) => {
+      if (!follower.window || follower.window.isDestroyed()) return;
+      const target = {
+        ...follower.bounds,
+        x: follower.bounds.x + deltaX,
+        y: follower.bounds.y + deltaY,
+      };
+      this.animateBounds(follower.window, target, WINDOW_ANIMATION_MS, () => this.persistBounds(follower.id));
+    });
   }
 
   enableWindowFocus(id, sender) {
