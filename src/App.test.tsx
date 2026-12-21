@@ -16,6 +16,40 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Windows 标题条手势", () => {
+  async function setup() {
+    const api = installNoteApi(activeNote(), "win32");
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".title-bar")).not.toBeNull());
+    const edge = container.querySelector('[data-resize-edge="n"]')!;
+    const title = container.querySelector(".title-bar")!;
+    return { api, edge, title };
+  }
+
+  it("顶边和标题条间的两次单击合并为一次收展, 原生双击不重复执行", async () => {
+    const { api, edge, title } = await setup();
+    fireEvent.click(edge, { detail: 1, screenY: 3 });
+    fireEvent.click(title, { detail: 1, screenY: 8 });
+    expect(api.toggleCollapse).toHaveBeenCalledTimes(1);
+    fireEvent.click(edge, { detail: 1 });
+    fireEvent.click(edge, { detail: 2 });
+    fireEvent.doubleClick(edge);
+    expect(api.toggleCollapse).toHaveBeenCalledTimes(2);
+  });
+
+  it("拖动顶边后即使收到双击事件也不收起", async () => {
+    const { api, edge } = await setup();
+    Object.assign(edge, { setPointerCapture() {}, hasPointerCapture: () => false });
+    const pointer = { pointerId: 1, isPrimary: true, button: 0 };
+    fireEvent.pointerDown(edge, { ...pointer, screenY: 3 });
+    fireEvent.pointerUp(edge, { ...pointer, screenY: 23 });
+    fireEvent.doubleClick(edge);
+    expect(api.toggleCollapse).not.toHaveBeenCalled();
+  });
 });
 
 describe("App archive state", () => {
@@ -89,14 +123,16 @@ function activeNote(): Note {
   };
 }
 
-function installNoteApi(note: Note) {
+function installNoteApi(note: Note, platform = "darwin") {
   const noSubscription = () => vi.fn();
   const api = {
     getNote: vi.fn().mockResolvedValue({
       note,
       group: { mode: "shelf", activeId: null, dockedIds: [] },
-      capabilities: { platform: "darwin", wayland: false },
+      capabilities: { platform, wayland: false },
     }),
+    enableWindowFocus: vi.fn(),
+    toggleCollapse: vi.fn(),
     getSyncStatus: vi.fn().mockResolvedValue({ state: "idle", message: "同步未启用" }),
     setNoteArchived: vi.fn().mockResolvedValue(note),
     setNoteLocalOnly: vi.fn().mockResolvedValue(note),

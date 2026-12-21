@@ -166,19 +166,8 @@ button {
 .note-shell.is-collapsed[data-platform="win32"] .title-bar {
   min-height: 22px;
   padding-left: 10px;
-  padding-right: 5px;
+  padding-right: 3px;
   border-bottom: 0;
-}
-
-.note-shell.is-collapsed[data-platform="win32"] .title-bar .icon-button {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-}
-
-.note-shell.is-collapsed[data-platform="win32"] .title-bar .icon-button svg {
-  width: 11px;
-  height: 11px;
 }
 
 .title-bar:active {
@@ -201,12 +190,12 @@ button {
   padding-right: 7px;
 }
 
-.is-collapsed .title-bar .icon-button {
+.is-collapsed:not([data-platform="win32"]) .title-bar .icon-button {
   width: 18px;
   height: 18px;
 }
 
-.is-collapsed .title-bar .icon-button svg {
+.is-collapsed:not([data-platform="win32"]) .title-bar .icon-button svg {
   width: 11px;
   height: 11px;
 }

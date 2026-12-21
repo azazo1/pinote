@@ -195,7 +195,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
     });
   }, [applyContentPatch, note?.markdown, setCurrentInlineTags]);
 
-  const { shell, toggleCollapse } = useWindowFold(
+  const { shell, toggleCollapse, onTitleClick } = useWindowFold(
     noteId, presentation === "window" && capabilities.platform === "win32", note?.collapsed ?? false,
   );
 
@@ -431,7 +431,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
       onMouseEnter={docked && !embedded ? () => window.noteAPI.revealGroup() : undefined}
       onMouseLeave={docked && !embedded ? () => window.noteAPI.hideGroup() : undefined}
     >
-      {!embedded && !note.collapsed && !capabilities.wayland && <WindowResizeHandles noteId={note.id} />}
+      {!embedded && !note.collapsed && !capabilities.wayland && (
+        <WindowResizeHandles noteId={note.id} onTitleClick={onTitleClick} />
+      )}
 
       <TitleBar
         noteId={note.id}
@@ -443,6 +445,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
         onTogglePinned={togglePinned}
         onClose={closeWindow}
         onCollapse={toggleCollapse}
+        onTitleClick={onTitleClick}
         nativeDrag={capabilities.wayland}
         embedded={embedded}
         onEmbeddedDragStart={onEmbeddedDragStart}

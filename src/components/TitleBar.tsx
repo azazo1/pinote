@@ -1,6 +1,7 @@
 import { PanelRightClose, PanelRightOpen, Pin, X } from "lucide-react";
 import { useRef, type PointerEvent } from "react";
 import { shouldStartShelfDrag } from "../lib/shelf-drag";
+import { isTitleDrag, type TitleClickHandler } from "../lib/use-window-fold";
 import type { WindowBounds } from "../types";
 import { IconButton } from "./IconButton";
 
@@ -14,6 +15,7 @@ interface TitleBarProps {
   onTogglePinned: () => void;
   onClose: () => void;
   onCollapse: () => void;
+  onTitleClick?: TitleClickHandler;
   nativeDrag?: boolean;
   embedded?: boolean;
   onEmbeddedDragStart?: (screenX: number, screenY: number, sourceBounds: WindowBounds) => void;
@@ -67,7 +69,8 @@ export function TitleBar(props: TitleBarProps) {
     const dx = event.screenX - current.pointerX;
     const dy = event.screenY - current.pointerY;
     if (!current.moved) {
-      const shouldStart = props.embedded ? shouldStartShelfDrag(dx, dy) : Math.abs(dx) + Math.abs(dy) > 4;
+      const shouldStart = props.embedded ? shouldStartShelfDrag(dx, dy)
+        : props.onTitleClick ? isTitleDrag(dx, dy) : Math.abs(dx) + Math.abs(dy) > 4;
       if (!shouldStart) return;
       current.moved = true;
       if (!props.embedded) window.noteAPI.beginWindowMove(props.noteId);
@@ -107,7 +110,8 @@ export function TitleBar(props: TitleBarProps) {
     const current = drag.current;
     if (props.nativeDrag || !current || current.pointerId !== event.pointerId) return;
     if (!props.embedded && current.moved) flushMove();
-    lastGestureWasDrag.current = current.moved;
+    lastGestureWasDrag.current = current.moved || (props.onTitleClick !== undefined
+      && isTitleDrag(event.screenX - current.pointerX, event.screenY - current.pointerY));
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -125,7 +129,9 @@ export function TitleBar(props: TitleBarProps) {
       onPointerUp={finishPointerDrag}
       onPointerCancel={finishPointerDrag}
       onLostPointerCapture={finishPointerDrag}
+      onClick={(event) => props.onTitleClick?.(event, lastGestureWasDrag.current)}
       onDoubleClick={(event) => {
+        if (props.onTitleClick) return props.onTitleClick(event, lastGestureWasDrag.current);
         const target = event.target;
         if (!lastGestureWasDrag.current && !(target instanceof Element && target.closest("button, input, textarea"))) {
           props.onCollapse();

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
+import { isTitleDrag, type TitleClickHandler } from "../lib/use-window-fold";
 import {
   NOTE_RESIZE_EDGES,
   resizeWindowBounds,
@@ -8,6 +9,7 @@ import {
 
 interface WindowResizeHandlesProps {
   noteId: string;
+  onTitleClick?: TitleClickHandler;
 }
 
 interface ResizeDrag {
@@ -20,8 +22,9 @@ interface ResizeDrag {
   bounds: WindowBounds;
 }
 
-export function WindowResizeHandles({ noteId }: WindowResizeHandlesProps) {
+export function WindowResizeHandles({ noteId, onTitleClick }: WindowResizeHandlesProps) {
   const drag = useRef<ResizeDrag | null>(null);
+  const resized = useRef(false);
   const frame = useRef<number | null>(null);
   const pending = useRef<{ edge: NoteResizeEdge; bounds: WindowBounds } | null>(null);
 
@@ -83,6 +86,7 @@ export function WindowResizeHandles({ noteId }: WindowResizeHandlesProps) {
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>, edge: NoteResizeEdge) {
     if (event.button !== 0 || !event.isPrimary || drag.current) return;
+    resized.current = false;
     const bounds = {
       x: window.screenX,
       y: window.screenY,
@@ -111,8 +115,11 @@ export function WindowResizeHandles({ noteId }: WindowResizeHandlesProps) {
       return;
     }
     if (!current.started) {
-      const delta = Math.abs(event.screenX - current.pointerX) + Math.abs(event.screenY - current.pointerY);
-      if (delta < 2) return;
+      const dx = event.screenX - current.pointerX;
+      const dy = event.screenY - current.pointerY;
+      const shouldStart = onTitleClick && current.edge === "n" ? isTitleDrag(dx, dy) : Math.abs(dx) + Math.abs(dy) >= 2;
+      if (!shouldStart) return;
+      resized.current = true;
       current.started = true;
       current.bounds = {
         x: window.screenX,
@@ -132,7 +139,13 @@ export function WindowResizeHandles({ noteId }: WindowResizeHandlesProps) {
 
   function finishResize(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.pointerId !== event.pointerId) return;
+    const current = drag.current;
+    if (isTitleDrag(event.screenX - current.pointerX, event.screenY - current.pointerY)) resized.current = true;
     clearResize();
+  }
+
+  function onTopClick(event: MouseEvent<HTMLDivElement>) {
+    onTitleClick?.(event, resized.current);
   }
 
   return NOTE_RESIZE_EDGES.map((edge) => (
@@ -146,6 +159,8 @@ export function WindowResizeHandles({ noteId }: WindowResizeHandlesProps) {
       onPointerUp={finishResize}
       onPointerCancel={finishResize}
       onLostPointerCapture={() => clearResize()}
+      onClick={edge === "n" ? onTopClick : undefined}
+      onDoubleClick={edge === "n" ? onTopClick : undefined}
     />
   ));
 }
