@@ -170,6 +170,11 @@ button {
   border-bottom: 0;
 }
 
+/* 收展时标题条高度变化, 按钮始终对齐同一个上沿. */
+.note-shell[data-platform="win32"]:not(.is-shelf-workspace) .title-bar .window-actions {
+  align-self: flex-start;
+}
+
 .title-bar:active {
   cursor: grabbing;
 }
