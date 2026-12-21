@@ -61,14 +61,14 @@ button {
   box-shadow: 0 1px 3px color-mix(in srgb, var(--note-ink) 28%, transparent);
 }
 
+.note-shell.is-collapsed[data-platform="win32"]:not(.is-shelf-workspace) {
+  max-width: 253px;
+}
+
 .note-shell[data-platform="win32"] {
   border-color: color-mix(in srgb, var(--note-ink) 14%, var(--note-body));
   border-radius: 8px;
   box-shadow: 0 10px 26px rgb(29 28 23 / 22%), 0 2px 5px rgb(29 28 23 / 12%);
-}
-
-.note-shell[data-platform="win32"]:not(.is-collapsed) {
-  grid-template-rows: 32px minmax(0, 1fr) 28px;
 }
 
 .note-shell[data-platform="darwin"] {
@@ -161,23 +161,6 @@ button {
   cursor: grab;
   user-select: none;
   touch-action: none;
-}
-
-.note-shell[data-platform="win32"] .title-bar {
-  min-height: 32px;
-  padding: 0 8px 0 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--note-ink) 9%, transparent);
-}
-
-.note-shell[data-platform="win32"] .title-bar .icon-button {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-}
-
-.note-shell[data-platform="win32"] .title-bar .icon-button svg {
-  width: 14px;
-  height: 14px;
 }
 
 .note-shell.is-collapsed[data-platform="win32"] .title-bar {

@@ -1,4 +1,24 @@
 export const SNAP_THRESHOLD = 16;
+const WINDOWS_SNAP_THRESHOLD = 24;
+
+// 同列时只吸到空着的相邻行, 不把标题条吸到已有标题条的正上方并完全盖住它.
+export function snapWindowsNote(bounds, targets, workArea) {
+  const snapped = snapBounds(bounds, targets, workArea, WINDOWS_SNAP_THRESHOLD);
+  const column = targets.filter((target) => target.collapsed
+    && Math.abs(target.x - bounds.x) <= WINDOWS_SNAP_THRESHOLD);
+  let nearest = Infinity;
+  for (const target of column) {
+    for (const y of [target.y + target.height, target.y - bounds.height]) {
+      const distance = Math.abs(y - bounds.y);
+      if (distance > WINDOWS_SNAP_THRESHOLD || distance >= nearest) continue;
+      if (column.some((row) => y < row.y + row.height && y + bounds.height > row.y)) continue;
+      nearest = distance;
+      snapped.x = target.x;
+      snapped.y = y;
+    }
+  }
+  return snapped;
+}
 
 export function snapBounds(bounds, targets, workArea, threshold = SNAP_THRESHOLD) {
   const right = bounds.x + bounds.width;

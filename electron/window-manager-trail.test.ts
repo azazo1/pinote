@@ -13,9 +13,9 @@ vi.mock("electron", () => ({
 }));
 vi.mock("electron-log/main.js", () => ({ default: { info() {}, warn() {} } }));
 
-function setup(expanded = -1) {
+function setup(expanded = -1, platform = process.platform, nativeHeight = 22) {
   const rows = Array.from({ length: 5 }, (_, index) => {
-    const bounds = { x: 100, y: 100 + index * 22, width: 253, height: index === expanded ? 200 : 22 };
+    const bounds = { x: 100, y: 100 + index * 22, width: 253, height: index === expanded ? 200 : nativeHeight };
     return {
       id: index + 1,
       webContents: { id: index + 1 },
@@ -32,7 +32,7 @@ function setup(expanded = -1) {
     getWindowState: (id: string) => ({ collapsed: +id !== expanded, bounds: rows[+id].getBounds() }),
     updateWindow: vi.fn(),
   };
-  const manager = new WindowManager(store);
+  const manager = new WindowManager(store, { platform });
   manager.wayland = false;
   rows.forEach((row, index) => manager.windows.set(String(index), row));
   const sender = rows[1].webContents;
@@ -48,6 +48,17 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "perf
 afterEach(() => vi.useRealTimers());
 
 describe("收起便签的竖排追随", () => {
+  it.each([32, 39])("Windows 原生高度为 %i 时只用可见标题条吸附和整列跟随", (height) => {
+    const { move, end, rows } = setup(-1, "win32", height);
+    move(107, 110);
+    expect(rows[1].getBounds()).toMatchObject({ x: 100, y: 122, height: 22 });
+    move(310, 300);
+    end();
+    vi.advanceTimersByTime(500);
+    expect(rows.map((row) => row.getBounds().y)).toEqual([100, 300, 322, 344, 366]);
+    expect(rows[0].getBounds().x).toBe(100);
+  });
+
   it("按住不松手时逐张追齐, 上方不动, 松手不再补位", () => {
     const { move, end, xs } = setup();
     move(180);

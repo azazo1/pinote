@@ -11,6 +11,7 @@ import { TitleBar } from "./components/TitleBar";
 import { WindowResizeHandles } from "./components/WindowResizeHandles";
 import { dateLabel, noteDateTitle } from "./lib/date-label";
 import { combineTagSources, extractInlineTags, normalizeTags, reconcileInlineTags } from "./lib/note-metadata";
+import { useWindowFold } from "./lib/use-window-fold";
 import type { Note, PlatformCapabilities, SyncStatus, WindowBounds } from "./types";
 
 type ContentPatch = Pick<Partial<Note>, "title" | "markdown" | "color" | "groupName" | "tags">;
@@ -194,9 +195,9 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
     });
   }, [applyContentPatch, note?.markdown, setCurrentInlineTags]);
 
-  const toggleCollapse = useCallback(() => {
-    void window.noteAPI.toggleCollapse(noteId);
-  }, [noteId]);
+  const { shell, toggleCollapse } = useWindowFold(
+    noteId, presentation === "window" && capabilities.platform === "win32", note?.collapsed ?? false,
+  );
 
   const toggleDock = useCallback(() => {
     void flushPendingPatch().then(() => (
@@ -422,6 +423,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
 
   return (
     <main
+      ref={shell}
       className={`note-shell${note.collapsed ? " is-collapsed" : ""}${inlineShelf ? " has-inline-shelf" : ""}${embedded ? " is-shelf-workspace" : ""}`}
       data-platform={capabilities.platform}
       style={style}

@@ -6,12 +6,13 @@ import { WindowFocusState } from "./windowing/window-focus.mjs";
 import { RendererFlushCoordinator } from "./sync/renderer-flush.mjs";
 import { loadRenderer, rendererPreferences } from "./renderer-host.mjs";
 import { isPointNearBounds, SHELF_DOCK_PROXIMITY } from "./windowing/shelf-proximity.mjs";
-import { snapBounds } from "./windowing/snap-bounds.mjs";
+import { snapBounds, snapWindowsNote } from "./windowing/snap-bounds.mjs";
 import { shelfWorkspaceLayout } from "./windowing/shelf-workspace-bounds.mjs";
 import { advanceVerticalTrail, findVerticalFollowers } from "./windowing/vertical-stack.mjs";
 
 const COLLAPSED_HEIGHT = 22;
 const COLLAPSED_WIDTH = 253;
+const MAX_NOTE_WIDTH = 760;
 const SHELF_COLLAPSED_SIZE = 36;
 const SHELF_EXPANDED_WIDTH = 200;
 const SHELF_MARGIN = 8;
@@ -36,9 +37,7 @@ const MACOS_WORKSPACE_OPTIONS = {
   skipTransformProcessType: true,
 };
 
-// Windows 收起后窗口本身就只剩标题条那么大, 用窗口阴影区分收起与展开两种形态.
-// 不用 setShape 裁切: 窗口区域按物理像素保存, 鼠标或分数缩放显示器之间切换时会算错,
-// 把便签右侧的按钮一起裁掉. 保留绘制与鼠标区域等于窗口本身就不会出现这种裁切.
+// Windows 的最小原生窗口可能比标题条高, 收起时不能让原生阴影勾出透明余量.
 const collapsedShadowWindows = new WeakSet();
 export function syncCollapsedShadow(window, collapsed, platform = process.platform) {
   if (platform !== "win32") return;
@@ -57,14 +56,18 @@ export function syncCollapsedShadow(window, collapsed, platform = process.platfo
 export class WindowManager {
   constructor(store, {
     requestQuit, showDock, hideDock, isAppActive,
+    platform = process.platform,
     getNativeFocusedWindow = process.platform === "win32" ? () => BrowserWindow.getFocusedWindow() : null,
   } = {}) {
     this.store = store;
+    this.platform = platform;
     this.requestQuit = requestQuit;
     this.showDock = showDock;
     this.hideDock = hideDock;
     this.isAppActive = isAppActive ?? (() => Boolean(BrowserWindow.getFocusedWindow()));
     this.windows = new Map();
+    this.noteSizes = new WeakMap();
+    this.collapsedScales = new WeakMap();
     this.mainWindow = null;
     this.shelfWindow = null;
     this.shelfExpanded = false;
@@ -296,7 +299,7 @@ export class WindowManager {
       ...initialBounds,
       minWidth: COLLAPSED_WIDTH,
       minHeight: state.collapsed ? COLLAPSED_HEIGHT : 180,
-      maxWidth: 760,
+      maxWidth: MAX_NOTE_WIDTH,
       maxHeight: 900,
       frame: false,
       transparent: true,
@@ -311,6 +314,10 @@ export class WindowManager {
     };
     const window = new BrowserWindow(options);
     syncCollapsedShadow(window, this.store.getWindowState(note.id).collapsed);
+    if (this.platform === "win32") {
+      this.setNotePosition(window, initialBounds);
+      this.syncTitleRegion(window, state.collapsed);
+    }
 
     this.windows.set(note.id, window);
     if (process.platform === "darwin") {
@@ -465,6 +472,38 @@ export class WindowManager {
     return this.store.getRenderableNote(note.id);
   }
 
+  // 分数缩放下 setBounds 后读回的宽高可能多出几个 DIP. 只在原生尺寸仍然匹配时
+  // 复用请求值, 避免每次移动或收展都把取整误差写回到下一次的起点.
+  rememberNoteSize(window, { width, height }) {
+    this.noteSizes.set(window, { width, height, native: window.getBounds() });
+  }
+
+  noteBounds(id, window) {
+    const bounds = window.getBounds();
+    if (this.platform !== "win32") return bounds;
+    if (this.store.getWindowState(id).collapsed) {
+      return { ...bounds, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT };
+    }
+    const size = this.noteSizes.get(window);
+    if (size && size.native.width === bounds.width && size.native.height === bounds.height) {
+      return { ...bounds, width: size.width, height: size.height };
+    }
+    return bounds;
+  }
+
+  syncTitleRegion(window, collapsed) {
+    if (this.platform !== "win32" || !window.setShape) return;
+    if (!collapsed) {
+      if (this.collapsedScales.delete(window)) window.setShape([]);
+      return;
+    }
+    const { scaleFactor } = screen.getDisplayMatching(window.getBounds());
+    if (this.collapsedScales.get(window) === scaleFactor) return;
+    // 只去掉下方透明且会拦截点击的部分. 横向留足跨屏缩放余量, 不裁标题按钮.
+    window.setShape([{ x: 0, y: 0, width: MAX_NOTE_WIDTH, height: COLLAPSED_HEIGHT }]);
+    this.collapsedScales.set(window, scaleFactor);
+  }
+
   toggleCollapse(id) {
     const state = this.store.getWindowState(id);
     const window = this.windows.get(id);
@@ -484,10 +523,24 @@ export class WindowManager {
       return;
     }
     if (!window) return;
-    const bounds = window.getBounds();
+    const bounds = this.noteBounds(id, window);
     const collapsed = !state.collapsed;
     const docked = this.store.isDocked(id);
-    if (collapsed) {
+    if (this.platform === "win32") {
+      // 页面在收起之前和展开之后做裁剪动画. 透明原生窗口只改一次大小.
+      this.cancelAnimation(window);
+      this.cancelPendingBounds(id);
+      const size = collapsed ? { width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT } : state.bounds;
+      const target = { x: bounds.x + bounds.width - size.width, y: bounds.y, width: size.width, height: size.height };
+      const expandedBounds = collapsed ? bounds : target;
+      this.store.updateWindow(id, { collapsed, bounds: docked ? state.bounds : expandedBounds });
+      if (collapsed) window.setMinimumSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
+      else this.syncTitleRegion(window, false);
+      syncCollapsedShadow(window, collapsed, this.platform);
+      this.setNotePosition(window, target);
+      if (collapsed) this.syncTitleRegion(window, true);
+      else window.setMinimumSize(COLLAPSED_WIDTH, 180);
+    } else if (collapsed) {
       this.store.updateWindow(id, {
         bounds: docked
           ? { ...state.bounds, height: Math.max(state.bounds.height, bounds.height) }
@@ -531,7 +584,7 @@ export class WindowManager {
       if (key === id || window.isDestroyed() || !window.isVisible()
         || this.moveSessions.has(key) || this.animatingWindows.has(window.id)
         || !this.store.getWindowState(key).collapsed || this.store.isDocked(key)) continue;
-      const other = window.getBounds();
+      const other = this.noteBounds(key, window);
       if (screen.getDisplayMatching(other).id !== displayId) continue;
       candidates.push({ id: key, window, windowId: window.id, bounds: other, dx: 0, dy: 0 });
     }
@@ -548,13 +601,15 @@ export class WindowManager {
     ) return false;
     // 用户开始拖动时恢复显示, 保留拖动期间的可见性.
     this.avoidance.restore(window);
+    // Windows 同坐标便签重叠时, 将被命中的窗口提到前面, 让其后续拖动命中稳定.
+    if (this.platform === "win32") window.moveTop?.();
     // 连续拖动同一列时, 先结束上一次尚未追齐的尾迹, 避免两次拖动争用窗口.
     for (const previous of this.runningTrails) {
       if (previous.id === id || previous.followers.some((item) => item.id === id)) {
         this.tickVerticalTrail(previous, true);
       }
     }
-    const fullBounds = window.getBounds();
+    const fullBounds = this.noteBounds(id, window);
     const followers = this.verticalFollowers(id, fullBounds);
     this.moveSessions.set(id, {
       id,
@@ -587,7 +642,7 @@ export class WindowManager {
     ) return false;
     const wasDocked = this.store.isDocked(id);
     if (wasDocked) this.detachDockedNote(id, { restoreBounds: false });
-    const { width, height } = session.fullBounds;
+    const { width, height } = session.startBounds;
     const proposed = {
       x: Math.round(x),
       y: Math.round(y),
@@ -600,13 +655,13 @@ export class WindowManager {
       if (otherId === id || otherWindow.isDestroyed() || !otherWindow.isVisible()) continue;
       if (session.followers.some((follower) => follower.id === otherId)) continue;
       if (this.store.isDocked(otherId)) continue;
-      const bounds = otherWindow.getBounds();
+      const bounds = this.noteBounds(otherId, otherWindow);
       const otherDisplay = screen.getDisplayMatching(bounds);
       if (String(otherDisplay.id) !== String(display.id)) continue;
-      targets.push(bounds);
+      targets.push(this.platform === "win32" ? { ...bounds, collapsed: this.store.getWindowState(otherId).collapsed } : bounds);
     }
-    const snapped = snapBounds(proposed, targets, display.workArea);
-    session.fullBounds = { ...snapped, width, height };
+    const snap = this.platform === "win32" ? snapWindowsNote : snapBounds;
+    session.fullBounds = snap(proposed, targets, display.workArea);
     const proximityHysteresis = session.previewing || session.returning ? 16 : 0;
     session.nearShelf = !wasDocked && this.shouldDockAtShelf({ x: pointerX, y: pointerY }, proximityHysteresis);
     if (session.nearShelf) {
@@ -620,9 +675,17 @@ export class WindowManager {
     }
     if (session.returning) return true;
     // Windows 移动无边框窗口时可能返回瞬时尺寸, 因此写回拖动开始时锁定的宽高.
-    if (process.platform === "win32") window.setBounds(session.fullBounds, false);
-    else window.setPosition(snapped.x, snapped.y);
+    this.setNotePosition(window, session.fullBounds);
     return true;
+  }
+
+  setNotePosition(window, bounds) {
+    if (this.platform === "win32") {
+      window.setBounds(bounds, false);
+      this.rememberNoteSize(window, bounds);
+    } else {
+      window.setPosition(bounds.x, bounds.y);
+    }
   }
 
   endMove(id, sender) {
@@ -686,7 +749,7 @@ export class WindowManager {
       if (x === item.x && y === item.y) continue;
       item.x = x;
       item.y = y;
-      window.setPosition(x, y);
+      this.setNotePosition(window, { ...bounds, x, y });
     }
     if (moving) {
       session.frame = setTimeout(() => this.tickVerticalTrail(session), ANIMATION_FRAME_MS);
@@ -796,6 +859,7 @@ export class WindowManager {
     this.avoidance.restore(window, "transition");
     this.cancelAnimation(window);
     this.transitioningNotes.add(id);
+    this.syncTitleRegion(window, false);
     window.setMinimumSize(1, 1);
     window.setResizable(false);
     window.setAlwaysOnTop(true, process.platform === "darwin" ? "screen-saver" : "pop-up-menu");
@@ -808,6 +872,7 @@ export class WindowManager {
     if (!window || window.isDestroyed()) return;
     const state = this.store.getWindowState(id);
     window.setMinimumSize(COLLAPSED_WIDTH, state.collapsed ? COLLAPSED_HEIGHT : 180);
+    this.syncTitleRegion(window, state.collapsed);
     window.setResizable(this.wayland && !state.collapsed);
     this.applyPinnedLevel(window, state.pinned);
   }
@@ -887,16 +952,18 @@ export class WindowManager {
     ) return;
     if (this.store.isDocked(id)) this.detachDockedNote(id, { restoreBounds: false });
 
-    const width = clampValue(requestedSize.width, COLLAPSED_WIDTH, 760);
+    const width = clampValue(requestedSize.width, COLLAPSED_WIDTH, MAX_NOTE_WIDTH);
     const height = clampValue(requestedSize.height, 180, 900);
     const fromLeft = edge.includes("w");
     const fromTop = edge.includes("n");
-    window.setBounds({
+    const target = {
       x: fromLeft ? session.bounds.x + session.bounds.width - width : session.bounds.x,
       y: fromTop ? session.bounds.y + session.bounds.height - height : session.bounds.y,
       width,
       height,
-    }, false);
+    };
+    window.setBounds(target, false);
+    if (this.platform === "win32") this.rememberNoteSize(window, target);
   }
 
   beginResize(id, sender) {
@@ -926,6 +993,7 @@ export class WindowManager {
   handleWindowMove(id) {
     const window = this.windows.get(id);
     if (!window || window.isDestroyed()) return;
+    if (this.collapsedScales.has(window)) this.syncTitleRegion(window, true);
     if (
       this.wayland &&
       this.store.getDockState(id) === "inline" &&
@@ -1741,6 +1809,7 @@ export class WindowManager {
       ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
       : bounds;
     syncCollapsedShadow(window, state.collapsed);
+    this.syncTitleRegion(window, state.collapsed);
     window.setMinimumSize(COLLAPSED_WIDTH, state.collapsed ? COLLAPSED_HEIGHT : 180);
     window.setResizable(this.wayland && !state.collapsed);
     this.applyPinnedLevel(window, state.pinned);
@@ -1784,7 +1853,7 @@ export class WindowManager {
     if (!window || window.isDestroyed()) return;
     if (this.animatingWindows.has(window.id)) return;
     const state = this.store.getWindowState(id);
-    const bounds = window.getBounds();
+    const bounds = this.noteBounds(id, window);
     const display = screen.getDisplayMatching(bounds);
     this.store.updateWindow(id, {
       displayId: display.id,

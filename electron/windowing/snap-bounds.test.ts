@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { SNAP_THRESHOLD, snapBounds } from "./snap-bounds.mjs";
+import { SNAP_THRESHOLD, snapBounds, snapWindowsNote } from "./snap-bounds.mjs";
 
 const workArea = { x: 0, y: 0, width: 1000, height: 700 };
 
 describe("snapBounds", () => {
+  it("Windows 同列优先贴空行, 不重叠已有标题条, 不改变其他平台的同边对齐", () => {
+    const top = { x: 300, y: 200, width: 253, height: 22, collapsed: true };
+    const bottom = { ...top, y: 222 };
+    const proposal = { x: 304, y: 222, width: 253, height: 22 };
+    expect(snapWindowsNote(proposal, [top, bottom], workArea)).toMatchObject({ x: 300, y: 244 });
+    expect(snapWindowsNote({ ...proposal, y: 191 }, [top, bottom], workArea).y).toBe(178);
+    expect(snapBounds(proposal, [top, bottom], workArea).y).toBe(222);
+  });
+
   it("snaps to every work area edge", () => {
     expect(snapBounds({ x: 7, y: 6, width: 200, height: 120 }, [], workArea)).toMatchObject({ x: 0, y: 0 });
     expect(snapBounds({ x: 794, y: 574, width: 200, height: 120 }, [], workArea)).toMatchObject({ x: 800, y: 580 });
