@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -25,6 +26,22 @@ function createWatcher(overrides = {}) {
     ...overrides,
   });
   return { watcher, onPress, onRelease };
+}
+
+const winKeys = { Ctrl: 29, CtrlRight: 3613, Shift: 42, A: 30 };
+
+async function watchWindowsCtrl() {
+  const hook = Object.assign(new EventEmitter(), { start() {}, stop() {} });
+  const result = createWatcher({
+    platform: "win32",
+    modifier: "control",
+    now: () => Date.now(),
+    loadUiohook: async () => ({ uIOhook: hook, UiohookKey: winKeys }),
+  });
+  expect(await result.watcher.start()).toBe(true);
+  const down = (time: number, keycode = winKeys.Ctrl, flags = {}) => hook.emit("keydown", { time, keycode, ...flags });
+  const up = (time: number, keycode = winKeys.Ctrl) => hook.emit("keyup", { time, keycode });
+  return { ...result, down, up };
 }
 
 beforeEach(() => {
@@ -324,6 +341,81 @@ describe("ModifierWatcher", () => {
     const { watcher } = createWatcher({ fileExists: () => false });
 
     expect(await watcher.start()).toBe(false);
+  });
+
+  it("Windows 按事件时间识别排队送达的 Ctrl 双击, 再双击解除", async () => {
+    const { watcher, down, up, onPress, onRelease } = await watchWindowsCtrl();
+    down(1000);
+    up(1090);
+    down(1170);
+    up(1250);
+    vi.advanceTimersByTime(500);
+    expect(watcher.latched).toBe(true);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onRelease).not.toHaveBeenCalled();
+
+    down(2000);
+    up(2080);
+    down(2160);
+    up(2240);
+    expect(watcher.latched).toBe(false);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    watcher.dispose();
+  });
+
+  it("Windows 第一次 Ctrl 已经触发临时避让, 松开后快速再按仍能保持", async () => {
+    const { watcher, down, up, onPress, onRelease } = await watchWindowsCtrl();
+    down(1000);
+    vi.advanceTimersByTime(160);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    up(1160);
+    vi.advanceTimersByTime(170);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    down(1330);
+    vi.advanceTimersByTime(100);
+    up(1430);
+    vi.advanceTimersByTime(500);
+    expect(watcher.latched).toBe(true);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    watcher.dispose();
+  });
+
+  it.each([winKeys.A, winKeys.Shift, 0])("Windows 缺少键码 %i 的松开事件不会永久阻止 Ctrl 双击", async (key) => {
+    const { watcher, down, up } = await watchWindowsCtrl();
+    down(100, key);
+    vi.advanceTimersByTime(3000);
+    down(3100, winKeys.Ctrl, { ctrlKey: true, shiftKey: false });
+    up(3180);
+    if (key === 0) down(3200, 0);
+    vi.advanceTimersByTime(150);
+    down(3250);
+    up(3330);
+    expect(watcher.latched).toBe(true);
+    watcher.dispose();
+  });
+
+  it("Windows 的 Ctrl 组合键, 左右混按, 间隔过长和长按均不触发保持", async () => {
+    const { watcher, down, up, onRelease } = await watchWindowsCtrl();
+    down(1000);
+    down(1010, winKeys.A);
+    up(1060, winKeys.A);
+    up(1080);
+    down(1160);
+    up(1240);
+    expect(watcher.latched).toBe(false);
+    down(1320, winKeys.CtrlRight);
+    up(1400, winKeys.CtrlRight);
+    expect(watcher.latched).toBe(false);
+    down(1900, winKeys.CtrlRight);
+    up(1980, winKeys.CtrlRight);
+    expect(watcher.latched).toBe(false);
+    down(2060, winKeys.CtrlRight);
+    vi.advanceTimersByTime(400);
+    up(2460, winKeys.CtrlRight);
+    vi.advanceTimersByTime(AVOIDANCE_RELEASE_DEBOUNCE_MS);
+    expect(watcher.latched).toBe(false);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    watcher.dispose();
   });
 
   it("drives the mask from uiohook key events on Windows", async () => {

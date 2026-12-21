@@ -11,9 +11,11 @@ import {
 export const AVOIDANCE_HOLD_DELAY_MS = 60;
 // 松开后等一下再恢复, 抖动轮询偶尔读到的瞬时"抬起"不会让便签来回闪.
 export const AVOIDANCE_RELEASE_DEBOUNCE_MS = 90;
-// 两次按下之间的最小/最大间隔: 太短视为轮询抖动, 太长不算双击.
+// 两次按下之间的最小间隔, 过滤抖动.
 export const AVOIDANCE_MIN_TAP_GAP_MS = 100;
 const AVOIDANCE_HOOK_MIN_TAP_GAP_MS = 35;
+// 普通键按住时会重复上报. Windows 漏掉松开事件时, 不能一直阻止后续双击.
+const WINDOWS_STALE_KEY_MS = 2000;
 export const AVOIDANCE_DOUBLE_TAP_MS = 300;
 // 双击进入"保持避让"后, 这么久没有再次双击就自动取消.
 export const AVOIDANCE_LATCH_TIMEOUT_MS = 30_000;
@@ -79,13 +81,12 @@ export class ModifierWatcher {
     this.holdTimer = null;
     this.releaseTimer = null;
     this.latchTimer = null;
-    this.lastPressAt = null;
-    this.lastPressSide = null;
+    this.lastTap = null;
     this.currentPressAt = null;
     this.currentPressSide = null;
     this.doubleTapPending = false;
     this.keyDownCount = null;
-    this.otherKeysDown = new Set();
+    this.otherKeysDown = new Map();
     this.deviceSidesAvailable = true;
     this.fired = false;
     this.latched = false;
@@ -255,37 +256,64 @@ export class ModifierWatcher {
     }
   }
 
+  // Windows 钩子提供按键发生时的毫秒数. 主进程排队处理时, 回调间隔可能接近零.
+  hookTime(event) {
+    return this.platform === "win32" && Number.isFinite(event.time) ? event.time : this.now();
+  }
+
+  elapsed(now, start) {
+    // Windows 的原生时间戳是 32 位无符号数, 约 49.7 天回绕一次.
+    return this.platform === "win32" ? (now - start) >>> 0 : now - start;
+  }
+
+  refreshWindowsChord(event, now) {
+    // 只在钩子明确报告已松开时清除残留的修饰键, 左右侧仍由键码区分.
+    const { control, alt, meta, shift } = AVOIDANCE_MODIFIER_SIDES;
+    if (event.ctrlKey === false) this.mask &= ~(control.left | control.right);
+    if (event.altKey === false) this.mask &= ~(alt.left | alt.right);
+    if (event.metaKey === false) this.mask &= ~(meta.left | meta.right);
+    if (event.shiftKey === false) this.mask &= ~(shift.left | shift.right);
+    for (const [code, at] of this.otherKeysDown) {
+      if (this.elapsed(now, at) > WINDOWS_STALE_KEY_MS) this.otherKeysDown.delete(code);
+    }
+    if (!this.otherKeysDown.size) this.mask &= ~OTHER_KEY_DOWN;
+  }
+
   handleHookKeyDown = (event) => {
     if (!Number.isFinite(event?.keycode)) return;
+    // uiohook 用 0 表示无法映射的虚拟键, 没有可跟踪的独立键码.
+    if (this.platform === "win32" && event.keycode === 0) return;
+    const now = this.hookTime(event);
     const bit = this.keycodeMap?.get(event.keycode);
     if (!bit) {
-      this.otherKeysDown.add(event.keycode);
+      this.otherKeysDown.set(event.keycode, now);
       this.mask |= OTHER_KEY_DOWN;
     } else {
       if ((this.mask & bit) !== 0) return;
+      if (this.platform === "win32") this.refreshWindowsChord(event, now);
       this.mask |= bit;
     }
-    this.handleMask(this.mask);
+    this.handleMask(this.mask, null, now);
   };
 
   handleHookKeyUp = (event) => {
-    const bit = this.keycodeMap?.get(event?.keycode);
+    if (!Number.isFinite(event?.keycode)) return;
+    const bit = this.keycodeMap?.get(event.keycode);
     if (bit) this.mask &= ~bit;
     else {
-      this.otherKeysDown.delete(event?.keycode);
+      if (!this.otherKeysDown.delete(event.keycode)) return;
       if (this.otherKeysDown.size === 0) this.mask &= ~OTHER_KEY_DOWN;
     }
-    this.handleMask(this.mask);
+    this.handleMask(this.mask, null, this.hookTime(event));
   };
 
   invalidateTap() {
-    this.lastPressAt = null;
-    this.lastPressSide = null;
+    this.lastTap = null;
     this.currentPressSide = null;
     this.doubleTapPending = false;
   }
 
-  handleMask(mask, keyDownCount = null) {
+  handleMask(mask, keyDownCount = null, now = this.now()) {
     if (this.disposed) return;
     const sides = AVOIDANCE_MODIFIER_SIDES[this.modifier];
     if (!sides) return;
@@ -307,14 +335,14 @@ export class ModifierWatcher {
         return;
       }
       const side = chord ? null : left ? "left" : "right";
-      const now = this.now();
-      const gap = this.lastPressAt === null ? null : now - this.lastPressAt;
-      this.doubleTapPending = side !== null && this.lastPressSide === side
-        && gap !== null && gap >= this.minTapGapMs && gap <= this.doubleTapMs;
+      const last = this.lastTap;
+      // Windows 从第一次松开开始等第二次按下, 两次短按的时长各自判断.
+      this.doubleTapPending = side !== null && last?.side === side
+        && this.elapsed(now, last.down) >= this.minTapGapMs
+        && this.elapsed(now, this.platform === "win32" ? last.up : last.down) <= this.doubleTapMs;
       this.currentPressAt = now;
       this.currentPressSide = side;
-      this.lastPressAt = null;
-      this.lastPressSide = null;
+      this.lastTap = null;
       // 保持模式下按住: 反向, 临时取消避让.
       if (this.latched) {
         if (!this.suspended) {
@@ -331,11 +359,10 @@ export class ModifierWatcher {
     this.pressed = false;
     this.suppress = false;
     const tap = this.currentPressSide !== null && this.currentPressAt !== null
-      && this.now() - this.currentPressAt <= this.doubleTapMs;
+      && this.elapsed(now, this.currentPressAt) <= this.doubleTapMs;
     const toggle = tap && this.doubleTapPending;
     if (tap && !toggle) {
-      this.lastPressAt = this.currentPressAt;
-      this.lastPressSide = this.currentPressSide;
+      this.lastTap = { down: this.currentPressAt, up: now, side: this.currentPressSide };
     }
     this.currentPressAt = null;
     this.currentPressSide = null;
