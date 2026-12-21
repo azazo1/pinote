@@ -1,4 +1,4 @@
-import { history, historyKeymap, redo, selectAll, standardKeymap, undo } from "@codemirror/commands";
+import { deleteCharForward, history, historyKeymap, redo, selectAll, standardKeymap, undo } from "@codemirror/commands";
 import { deleteMarkupBackward, markdown } from "@codemirror/lang-markdown";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
@@ -206,6 +206,10 @@ const emacsKeymap = [
   {
     key: "Ctrl-f",
     run: (view: EditorView) => runEmacsMotion(view, "f"),
+  },
+  {
+    win: "Ctrl-d",
+    run: deleteCharForward,
   },
   {
     key: "Ctrl-p",
