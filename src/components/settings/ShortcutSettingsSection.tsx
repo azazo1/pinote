@@ -77,18 +77,6 @@ export function ShortcutSettingsSection({ shortcuts, avoidance, platform, onSett
     }
   }
 
-  async function updateAvoidanceLatch(enabled: boolean) {
-    setBusy("avoidance");
-    setAvoidanceError("");
-    try {
-      onSettings(await window.noteAPI.updateAvoidanceLatchTimeout(enabled));
-    } catch (reason) {
-      setAvoidanceError(errorMessage(reason));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   function capture(event: KeyboardEvent<HTMLButtonElement>, id: ShortcutCommandId) {
     event.preventDefault();
     event.stopPropagation();
@@ -190,7 +178,7 @@ export function ShortcutSettingsSection({ shortcuts, avoidance, platform, onSett
               ) : (
                 <span className="shortcut-hint">
                   按住该键时便签淡到半透明并穿透鼠标, 松开恢复; 正在编辑的便签保留显示.
-                  双击切换保持, 保持期间按住可临时恢复显示, 松开继续半透明.
+                  双击保持避让, 再次双击解除. 保持期间按住可临时恢复显示, 松开继续半透明.
                 </span>
               )}
             </div>
@@ -205,25 +193,6 @@ export function ShortcutSettingsSection({ shortcuts, avoidance, platform, onSett
                 <option key={option.id} value={option.id}>{option.label}</option>
               ))}
             </select>
-          </div>
-          <div className="shortcut-row shortcut-row-single shortcut-row-child">
-            <div className="shortcut-name">
-              <strong>30 秒后自动取消</strong>
-              <span className="shortcut-hint">
-                {avoidance.latchTimeout
-                  ? "双击进入保持后, 30 秒内没有再次双击就自动恢复"
-                  : "保持不会自动恢复, 需要再次双击才解除"}
-              </span>
-            </div>
-            <label className="shortcut-toggle">
-              <input
-                type="checkbox"
-                checked={avoidance.latchTimeout}
-                disabled={busy !== null}
-                onChange={(event) => void updateAvoidanceLatch(event.target.checked)}
-              />
-              <span>{avoidance.latchTimeout ? "开启" : "关闭"}</span>
-            </label>
           </div>
         </div>
       </section>
