@@ -3,7 +3,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AVOIDANCE_HOLD_DELAY_MS,
-  AVOIDANCE_LATCH_TIMEOUT_MS,
   AVOIDANCE_RELEASE_DEBOUNCE_MS,
   ModifierWatcher,
 } from "./modifier-watcher.mjs";
@@ -222,72 +221,6 @@ describe("ModifierWatcher", () => {
     expect(onRelease).not.toHaveBeenCalled();
   });
 
-  it("cancels a latch automatically after the timeout", () => {
-    const { watcher, onPress, onRelease } = createWatcher();
-
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    clock += 150;
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    expect(onPress).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(AVOIDANCE_LATCH_TIMEOUT_MS - 100);
-    expect(onRelease).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(100);
-    expect(onRelease).toHaveBeenCalledTimes(1);
-  });
-
-  it("等待第二次松开期间超时, 不会在松开时重新进入保持", () => {
-    const { watcher } = createWatcher({ latchTimeoutMs: 250 });
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    clock = 150;
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    expect(watcher.latched).toBe(true);
-    clock = 400;
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    vi.advanceTimersByTime(200);
-    clock = 550;
-    watcher.handleMask(1);
-    vi.advanceTimersByTime(50);
-    expect(watcher.latched).toBe(false);
-    clock = 580;
-    watcher.handleMask(0);
-    expect(watcher.latched).toBe(false);
-  });
-
-  it("keeps the latch forever when the timeout is turned off", () => {
-    const { watcher, onPress, onRelease } = createWatcher({ latchTimeoutEnabled: false });
-
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    clock += 150;
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    expect(onPress).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(AVOIDANCE_LATCH_TIMEOUT_MS * 2);
-    expect(onRelease).not.toHaveBeenCalled();
-  });
-
-  it("cancels a pending timeout when the option is turned off", () => {
-    const { watcher, onPress, onRelease } = createWatcher();
-
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    clock += 150;
-    watcher.handleMask(1);
-    watcher.handleMask(0);
-    expect(onPress).toHaveBeenCalledTimes(1);
-
-    watcher.setLatchTimeout(false);
-    vi.advanceTimersByTime(AVOIDANCE_LATCH_TIMEOUT_MS * 2);
-    expect(onRelease).not.toHaveBeenCalled();
-  });
-
   it("第二次松开前保持有效, 松开后解除且不再触发临时避让", () => {
     const { watcher, onPress, onRelease } = createWatcher();
 
@@ -362,6 +295,7 @@ describe("ModifierWatcher", () => {
     stdout.write(`${mask} 800\n${mask | 256} 830\n0 890\n${mask} 980\n0 1050\n`);
     expect(watcher.latched).toBe(false);
     stdout.write(`${mask} 1600\n0 1680\n${mask} 1770\n0 1850\n`);
+    vi.advanceTimersByTime(60_000);
     expect(watcher.latched).toBe(true);
     expect(onPress).toHaveBeenCalledTimes(2);
     watcher.dispose();
@@ -392,21 +326,21 @@ describe("ModifierWatcher", () => {
     stdout.destroy();
   });
 
-  it("Windows 按事件时间识别排队送达的 Ctrl 双击, 再双击解除", async () => {
+  it("Windows 按事件时间识别排队送达的 Ctrl 双击, 一分钟后仍保持直到再次双击", async () => {
     const { watcher, down, up, onPress, onRelease } = await watchWindowsCtrl();
     down(1000);
     up(1090);
     down(1170);
     up(1250);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(60_000);
     expect(watcher.latched).toBe(true);
     expect(onPress).toHaveBeenCalledTimes(1);
     expect(onRelease).not.toHaveBeenCalled();
 
-    down(2000);
-    up(2080);
-    down(2160);
-    up(2240);
+    down(62000);
+    up(62080);
+    down(62160);
+    up(62240);
     expect(watcher.latched).toBe(false);
     expect(onRelease).toHaveBeenCalledTimes(1);
     watcher.dispose();
@@ -505,7 +439,7 @@ describe("ModifierWatcher", () => {
       { name: "两侧 Command 同时按下", events: [[1000, 1], [1030, 0], [1150, 1], [1160, 17], [1170, 1], [1180, 0]] },
       { name: "第二次变成长按", events: [[1000, 1], [1030, 0], [1150, 1], [1500, 0]] },
     ])("$name 不切换保持, 后续独立双击仍有效", ({ events }) => {
-      const { watcher, onRelease } = createWatcher({ latchTimeoutEnabled: false });
+      const { watcher, onRelease } = createWatcher();
       if (latched) {
         watcher.handleMask(1);
         watcher.handleMask(0);
@@ -531,7 +465,6 @@ describe("ModifierWatcher", () => {
   it("macOS helper 的按键计数排除轮询间隙中的短促组合键", async () => {
     const stdout = new PassThrough();
     const { watcher, onRelease } = createWatcher({
-      latchTimeoutEnabled: false,
       spawnProcess: () => ({ stdout, on: vi.fn(), kill: vi.fn() }),
     });
     await watcher.start();
@@ -561,7 +494,6 @@ describe("ModifierWatcher", () => {
     const hook = { on: (name, handler) => { handlers[name] = handler; }, start() {}, off() {}, stop() {} };
     const { watcher } = createWatcher({
       platform: "win32",
-      latchTimeoutEnabled: false,
       loadUiohook: async () => ({ uIOhook: hook, UiohookKey: { Meta: 10, MetaRight: 11, Shift: 12 } }),
     });
     await watcher.start();

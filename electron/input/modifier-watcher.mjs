@@ -17,8 +17,6 @@ const AVOIDANCE_HOOK_MIN_TAP_GAP_MS = 35;
 // 普通键按住时会重复上报. Windows 漏掉松开事件时, 不能一直阻止后续双击.
 const WINDOWS_STALE_KEY_MS = 2000;
 export const AVOIDANCE_DOUBLE_TAP_MS = 300;
-// 双击进入"保持避让"后, 这么久没有再次双击就自动取消.
-export const AVOIDANCE_LATCH_TIMEOUT_MS = 30_000;
 // 与 macOS helper 的输出一致, 只标记是否有其他键按住, 不传输具体键值.
 const OTHER_KEY_DOWN = 256;
 
@@ -31,7 +29,6 @@ const OTHER_KEY_DOWN = 256;
 // 交互: 按住 = 临时避让, 松开恢复; 同一侧独立短按两次 = 切换保持, 第二次松开后确认.
 // 期间出现普通按键或其他修饰键就取消双击候选, 避免把组合快捷键当成双击.
 // 左右两侧分开判定, 左一次右一次不算双击. 保持期间按住 = 反向, 临时取消避让.
-// 双击进入保持后, 默认 30 秒没有再次双击会自动取消.
 export class ModifierWatcher {
   constructor({
     platform = process.platform,
@@ -47,8 +44,6 @@ export class ModifierWatcher {
     releaseDebounceMs = AVOIDANCE_RELEASE_DEBOUNCE_MS,
     minTapGapMs = platform === "darwin" ? AVOIDANCE_MIN_TAP_GAP_MS : AVOIDANCE_HOOK_MIN_TAP_GAP_MS,
     doubleTapMs = AVOIDANCE_DOUBLE_TAP_MS,
-    latchTimeoutMs = AVOIDANCE_LATCH_TIMEOUT_MS,
-    latchTimeoutEnabled = true,
     spawnProcess = spawn,
     fileExists = existsSync,
     loadUiohook = () => import("uiohook-napi"),
@@ -67,8 +62,6 @@ export class ModifierWatcher {
     this.releaseDebounceMs = releaseDebounceMs;
     this.minTapGapMs = minTapGapMs;
     this.doubleTapMs = doubleTapMs;
-    this.latchTimeoutMs = latchTimeoutMs;
-    this.latchTimeoutEnabled = latchTimeoutEnabled;
     this.spawnProcess = spawnProcess;
     this.fileExists = fileExists;
     this.loadUiohook = loadUiohook;
@@ -81,7 +74,6 @@ export class ModifierWatcher {
     this.pressed = false;
     this.holdTimer = null;
     this.releaseTimer = null;
-    this.latchTimer = null;
     this.lastTap = null;
     this.currentPressAt = null;
     this.currentPressSide = null;
@@ -91,7 +83,6 @@ export class ModifierWatcher {
     this.deviceSidesAvailable = true;
     this.fired = false;
     this.latched = false;
-    this.suppress = false;
     this.suspended = false;
     this.started = false;
     this.disposed = false;
@@ -120,18 +111,6 @@ export class ModifierWatcher {
       });
     }
     return started;
-  }
-
-  // 开关"30 秒自动取消": 关闭时保持状态一直有效, 直到再次双击.
-  setLatchTimeout(enabled) {
-    const next = Boolean(enabled);
-    if (next === this.latchTimeoutEnabled) return;
-    this.latchTimeoutEnabled = next;
-    if (!next) {
-      this.clearLatchTimer();
-      return;
-    }
-    if (this.latched) this.armLatchTimer();
   }
 
   setModifier(modifier) {
@@ -357,10 +336,6 @@ export class ModifierWatcher {
       this.cancelRelease();
       if (this.pressed) return;
       this.pressed = true;
-      if (this.suppress) {
-        this.invalidateTap();
-        return;
-      }
       const side = chord ? null : left ? "left" : "right";
       const last = this.lastTap;
       // Windows 从第一次松开开始等第二次按下, 两次短按的时长各自判断.
@@ -384,7 +359,6 @@ export class ModifierWatcher {
 
     if (!this.pressed) return;
     this.pressed = false;
-    this.suppress = false;
     const tap = this.currentPressSide !== null && this.currentPressAt !== null
       && this.elapsed(now, this.currentPressAt) <= this.doubleTapMs;
     const toggle = tap && this.doubleTapPending;
@@ -402,11 +376,7 @@ export class ModifierWatcher {
       this.suspended = false;
       this.onResume?.();
     }
-    if (this.latched) {
-      this.cancelHold();
-      return;
-    }
-    if (!this.fired) {
+    if (this.latched || !this.fired) {
       this.cancelHold();
       return;
     }
@@ -417,43 +387,19 @@ export class ModifierWatcher {
     if (this.latched) {
       // 保持中再次完成独立双击: 解除保持.
       this.latched = false;
-      this.suppress = this.pressed;
       this.suspended = false;
-      this.clearLatchTimer();
       this.releaseHold();
       this.logger.info("便签避让保持已解除");
       return;
     }
     this.latched = true;
     this.cancelRelease();
-    this.armLatchTimer();
     if (!this.fired) {
       this.cancelHold();
       this.fired = true;
       this.onPress?.();
     }
-    this.logger.info("便签避让切换为保持", { timeoutMs: this.latchTimeoutEnabled ? this.latchTimeoutMs : null });
-  }
-
-  armLatchTimer() {
-    this.clearLatchTimer();
-    if (!this.latchTimeoutEnabled) return;
-    this.latchTimer = setTimeout(() => {
-      this.latchTimer = null;
-      if (!this.latched || this.disposed) return;
-      // 30 秒内没有再次双击, 自动取消保持.
-      this.latched = false;
-      this.suppress = this.pressed;
-      this.invalidateTap();
-      this.releaseHold();
-      this.logger.info("便签避让保持已超时自动取消");
-    }, this.latchTimeoutMs);
-  }
-
-  clearLatchTimer() {
-    if (this.latchTimer === null) return;
-    clearTimeout(this.latchTimer);
-    this.latchTimer = null;
+    this.logger.info("便签避让切换为保持");
   }
 
   resetPressState() {
@@ -461,9 +407,7 @@ export class ModifierWatcher {
     this.invalidateTap();
     this.currentPressAt = null;
     this.latched = false;
-    this.suppress = false;
     this.suspended = false;
-    this.clearLatchTimer();
     this.releaseHold();
   }
 
