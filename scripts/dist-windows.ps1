@@ -9,7 +9,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 #   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/dist-windows.ps1
 #   通常经 just dist / just fake-dist 注入版本号后调用.
 #
-# 步骤: bun run build → bun run icons → bun run version:embed → electron-builder --dir 产出便携目录
+# 步骤: bun run native → bun run build → bun run icons → bun run version:embed → electron-builder --dir 产出便携目录
 #       → 校验 PE 可执行文件 → 打成契约命名的 zip → 校验归档顶层结构 → 清理 release/.
 # 产出: release/pinote-<version>-windows-<arch>.zip
 #       fake 构建为 release/pinote-v0.0.0-windows-<arch>-fake.zip
@@ -60,6 +60,7 @@ if ($env:PROJECT_DIST_ARCH -and $env:PROJECT_DIST_ARCH -ne $arch) {
 
 Write-Output "== windows 打包: 版本 $buildVersion, 架构 $arch"
 
+Invoke-Bun @("run", "native", "win32", $electronArch)
 Invoke-Bun @("run", "build")
 Invoke-Bun @("run", "icons")
 Invoke-Bun @("run", "version:embed")
@@ -83,6 +84,9 @@ if (-not (Test-Path -LiteralPath $payload -PathType Container)) {
 }
 
 $executable = Join-Path $payload "Pinote.exe"
+if (-not (Test-Path -LiteralPath (Join-Path $payload "resources/windows-modifier-state.exe") -PathType Leaf)) {
+    throw "缺少 Windows 避让按键监听程序"
+}
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
     throw "缺少可执行文件: $executable"
 }

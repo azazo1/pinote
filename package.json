@@ -107,6 +107,12 @@
     },
     "win": {
       "icon": "build/generated/icon.png",
+      "extraResources": [
+        {
+          "from": "build/generated/windows-modifier-state.exe",
+          "to": "windows-modifier-state.exe"
+        }
+      ],
       "target": [
         {
           "target": "nsis",

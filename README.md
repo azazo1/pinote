@@ -6,6 +6,8 @@ Pinote 是一款轻量的桌面便签应用, 支持主窗口管理, 便签分组
 
 ## 开发
 
+Windows 开发和打包需要 Go 工具链来编译避让按键监听程序. 便携版已包含该程序, 使用时无需安装 Go.
+
 ```shell
 bun install
 just dev

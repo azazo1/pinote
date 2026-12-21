@@ -24,7 +24,8 @@ const OTHER_KEY_DOWN = 256;
 
 // 监听"按住/双击某个修饰键"的后端:
 // - macOS: 常驻 native/mac-modifier-state 子进程轮询修饰键状态, 只读状态, 不需要辅助功能权限.
-// - Windows / Linux: 用 uiohook 的全局键盘钩子, 系统不需要额外授权.
+// - Windows: 用 GetAsyncKeyState 读取当前状态, 辅助程序不可用时回退到 uiohook.
+// - Linux X11: 用 uiohook 的全局键盘钩子.
 // 两种后端都只用按键活动判断手势, 不拦截按键, 也不改变焦点.
 //
 // 交互: 按住 = 临时避让, 松开恢复; 同一侧独立短按两次 = 切换保持, 第二次松开后确认.
@@ -108,13 +109,14 @@ export class ModifierWatcher {
       this.logger.info("Wayland 会话不支持全局按键监听, 已跳过便签避让");
       return false;
     }
-    const started = this.platform === "darwin" ? this.startPoller() : await this.startUiohook();
+    const poller = (this.platform === "darwin" || this.platform === "win32") && this.startPoller();
+    const started = poller || (this.platform !== "darwin" && await this.startUiohook());
     this.started = started;
     if (started) {
       this.logger.info("便签避让按键监听已启动", {
         platform: this.platform,
         modifier: this.modifierLabel,
-        backend: this.platform === "darwin" ? "poller" : "uiohook",
+        backend: poller ? "poller" : "uiohook",
       });
     }
     return started;
@@ -184,8 +186,13 @@ export class ModifierWatcher {
       return false;
     }
     try {
-      const child = this.spawnProcess(this.helperPath, [], { stdio: ["ignore", "pipe", "ignore"] });
+      const windows = this.platform === "win32";
+      const child = this.spawnProcess(this.helperPath, [], {
+        stdio: [windows ? "pipe" : "ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
       this.child = child;
+      let receivedSample = false;
       this.reader = readline.createInterface({ input: child.stdout });
       this.reader.on("line", (line) => {
         const text = String(line).trim();
@@ -203,19 +210,29 @@ export class ModifierWatcher {
           }
           return;
         }
-        // helper 同时上报普通按键事件计数, 捕捉两次轮询之间已经松开的短按.
+        // 第二列在 Windows 是采样时间, 在 macOS 是两次轮询间用来检测组合键的累计计数.
         const parts = text.split(/\s+/);
         if (parts.length !== 2) return;
-        const [mask, keyDownCount] = parts.map(Number);
+        const [mask, value] = parts.map(Number);
         if (Number.isInteger(mask) && mask >= 0 && mask <= 511
-          && Number.isInteger(keyDownCount) && keyDownCount >= 0) {
-          this.handleMask(mask, keyDownCount);
+          && Number.isSafeInteger(value) && value >= 0) {
+          if (windows) {
+            if (!receivedSample) {
+              receivedSample = true;
+              this.logger.info("Windows 避让按键轮询已返回首个状态", { modifier: this.modifierLabel });
+            }
+            this.handleMask(mask, null, value);
+          } else {
+            this.handleMask(mask, value);
+          }
         }
       });
       child.on("error", (error) => {
         this.logger.warn("便签避让 helper 运行失败", { message: errorMessage(error) });
       });
-      child.on("exit", (code, signal) => {
+      // 创建进程失败时可能只有 error 和 close, 不会有 exit.
+      child.on("close", async (code, signal) => {
+        if (this.child !== child) return;
         this.child = null;
         try {
           this.reader?.close?.();
@@ -227,6 +244,10 @@ export class ModifierWatcher {
         this.started = false;
         this.resetPressState();
         this.logger.warn("便签避让 helper 已退出", { code, signal });
+        if (windows && await this.startUiohook()) {
+          this.started = true;
+          this.logger.info("便签避让已切换到 uiohook", { modifier: this.modifierLabel });
+        }
       });
       return true;
     } catch (error) {
@@ -247,7 +268,13 @@ export class ModifierWatcher {
       this.mask = 0;
       uiohook.on("keydown", this.handleHookKeyDown);
       uiohook.on("keyup", this.handleHookKeyUp);
-      uiohook.start();
+      try {
+        uiohook.start();
+      } catch (error) {
+        uiohook.off?.("keydown", this.handleHookKeyDown);
+        uiohook.off?.("keyup", this.handleHookKeyUp);
+        throw error;
+      }
       this.uiohook = uiohook;
       return true;
     } catch (error) {

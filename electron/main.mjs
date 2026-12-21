@@ -552,10 +552,11 @@ async function confirmAndQuit(owner) {
 
 // 修饰键轮询 helper 在打包后位于 Resources 根目录, 开发时用构建产物.
 function resolveAvoidanceHelperPath() {
-  if (process.platform !== "darwin") return null;
+  const name = { darwin: "mac-modifier-state", win32: "windows-modifier-state.exe" }[process.platform];
+  if (!name) return null;
   return app.isPackaged
-    ? path.join(process.resourcesPath, "mac-modifier-state")
-    : path.join(currentDir, "..", "build", "generated", "mac-modifier-state");
+    ? path.join(process.resourcesPath, name)
+    : path.join(currentDir, "..", "build", "generated", name);
 }
 
 function getAppInfo() {

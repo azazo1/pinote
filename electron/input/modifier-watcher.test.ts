@@ -10,13 +10,13 @@ import {
 
 let clock = 0;
 
-function createWatcher(overrides = {}) {
+function createWatcher(overrides: Record<string, unknown> = {}) {
   const onPress = vi.fn();
   const onRelease = vi.fn();
   const watcher = new ModifierWatcher({
     platform: "darwin",
     modifier: "meta",
-    helperPath: "/fake/mac-modifier-state",
+    helperPath: overrides.platform === "win32" ? null : "/fake/mac-modifier-state",
     fileExists: () => true,
     spawnProcess: () => ({ stdout: null, on: vi.fn(), kill: vi.fn() }),
     onPress,
@@ -341,6 +341,55 @@ describe("ModifierWatcher", () => {
     const { watcher } = createWatcher({ fileExists: () => false });
 
     expect(await watcher.start()).toBe(false);
+  });
+
+  it.each([4, 64])("Windows 轮询状态 %i 在无钩子事件时支持 Ctrl 长按, 松开和双击", async (mask) => {
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdout, kill: vi.fn() });
+    const loadUiohook = vi.fn();
+    const { watcher, onPress, onRelease } = createWatcher({
+      platform: "win32", modifier: "control", helperPath: "windows-modifier-state.exe",
+      spawnProcess: () => child, loadUiohook,
+    });
+    expect(await watcher.start()).toBe(true);
+    stdout.write(`0 0\n${mask} 50\n`);
+    vi.advanceTimersByTime(600);
+    expect(onPress).toHaveBeenCalledTimes(1);
+    stdout.write("0 650\n");
+    vi.advanceTimersByTime(AVOIDANCE_RELEASE_DEBOUNCE_MS);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+
+    stdout.write(`${mask} 800\n${mask | 256} 830\n0 890\n${mask} 980\n0 1050\n`);
+    expect(watcher.latched).toBe(false);
+    stdout.write(`${mask} 1600\n0 1680\n${mask} 1770\n0 1850\n`);
+    expect(watcher.latched).toBe(true);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    watcher.dispose();
+    child.emit("close", 0);
+    expect(loadUiohook).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledOnce();
+    stdout.destroy();
+  });
+
+  it("Windows 轮询程序退出时恢复显示, 切换到钩子继续处理长按", async () => {
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdout });
+    const hook = Object.assign(new EventEmitter(), { start() {}, stop() {} });
+    const { watcher, onPress, onRelease } = createWatcher({
+      platform: "win32", modifier: "control", helperPath: "windows-modifier-state.exe",
+      spawnProcess: () => child, loadUiohook: async () => ({ uIOhook: hook, UiohookKey: winKeys }),
+    });
+    await watcher.start();
+    stdout.write("4 100\n");
+    vi.advanceTimersByTime(AVOIDANCE_HOLD_DELAY_MS);
+    child.emit("close", 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRelease).toHaveBeenCalledOnce();
+    hook.emit("keydown", { keycode: winKeys.Ctrl, time: 1000, ctrlKey: true });
+    vi.advanceTimersByTime(AVOIDANCE_HOLD_DELAY_MS);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    watcher.dispose();
+    stdout.destroy();
   });
 
   it("Windows 按事件时间识别排队送达的 Ctrl 双击, 再双击解除", async () => {
