@@ -8,6 +8,7 @@ vi.mock("electron", () => ({
   BrowserWindow: { getFocusedWindow: () => null },
   screen: {
     on() {},
+    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } }],
     getCursorScreenPoint: () => ({ x: 700, y: 390 }),
     getDisplayMatching: () => ({ id: 1, scaleFactor: 1,
       bounds: { x: 0, y: 0, width: 1440, height: 900 },
@@ -19,7 +20,7 @@ vi.mock("electron-log/main.js", () => ({ default: { info() {}, warn() {} } }));
 
 const origin = { x: 600, y: 380, width: 253, height: 220 };
 function setup(collapsed = false, getNativeFocusedWindow = null) {
-  let state = { bounds: { ...origin }, collapsed, pinned: true };
+  let state = { displayId: 1, bounds: { ...origin }, collapsed, pinned: true };
   let bounds = { ...origin, height: collapsed ? 22 : origin.height };
   const store = {
     getWindowState: () => state,
@@ -33,11 +34,12 @@ function setup(collapsed = false, getNativeFocusedWindow = null) {
     id: 8, visible: true, ignoring: false,
     isDestroyed: () => false,
     isVisible() { return this.visible; },
+    show: vi.fn(), showInactive: vi.fn(),
     setIgnoreMouseEvents(value: boolean) { this.ignoring = value; },
     getBounds: () => ({ ...bounds }),
     setBounds: vi.fn((next: typeof bounds) => { bounds = { ...next }; }),
     setMinimumSize() {}, setResizable() {}, setHasShadow() {},
-    webContents: Object.assign(new EventEmitter(), { id: 8, send() {}, isDestroyed: () => false }),
+    webContents: Object.assign(new EventEmitter(), { id: 8, send: vi.fn(), isDestroyed: () => false }),
   });
   const manager = new WindowManager(store, { isAppActive: () => true, getNativeFocusedWindow });
   manager.wayland = false;
@@ -51,6 +53,62 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout
 afterEach(() => vi.useRealTimers());
 
 describe("窗口操作与半透明避让", () => {
+  it.each([false, true])("显示器反复重排只校正越界位置, 全程保持避让 (collapsed=%s)", (collapsed) => {
+    const { manager, window } = setup(collapsed);
+    manager.beginAvoidance();
+    const ignore = vi.spyOn(window, "setIgnoreMouseEvents");
+    window.webContents.send.mockClear();
+    manager.constrainAllWindows();
+    expect(window.setBounds).not.toHaveBeenCalled();
+
+    vi.spyOn(manager, "findDisplay").mockReturnValue({ workArea: { x: 0, y: 0, width: 700, height: 900 } });
+    manager.constrainAllWindows();
+    manager.constrainAllWindows();
+    vi.advanceTimersByTime(600);
+    expect(window.setBounds).toHaveBeenCalledExactlyOnceWith({
+      ...origin, x: 700 - origin.width, height: collapsed ? 22 : origin.height,
+    }, false);
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.showInactive).not.toHaveBeenCalled();
+    expect(window.webContents.send).not.toHaveBeenCalled();
+    expect(ignore).not.toHaveBeenCalled();
+    expect(window.ignoring).toBe(true);
+  });
+
+  it("侧边架穿透期间仍按工作区贴边, 不切换展开或避让状态", () => {
+    const { manager, window, store } = setup();
+    manager.windows.clear();
+    manager.shelfWindow = window;
+    Object.assign(store, {
+      state: { shelf: { displayId: 1 } },
+      listDockedNotes: () => [{ id: "note" }],
+      getShelfPlacement: () => ({ edge: "right", x: 1, y: 0.5 }),
+    });
+    manager.beginAvoidance();
+    const ignore = vi.spyOn(window, "setIgnoreMouseEvents");
+    window.webContents.send.mockClear();
+    manager.constrainAllWindows();
+    manager.constrainAllWindows();
+    vi.advanceTimersByTime(600);
+    expect(window.setBounds).toHaveBeenCalledExactlyOnceWith({ x: 1404, y: 432, width: 36, height: 36 }, false);
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith("shelf:placement", "right");
+    expect(ignore).not.toHaveBeenCalled();
+    expect(window.ignoring).toBe(true);
+  });
+
+  it("已显示的便签不重复显示, 显式编辑仍获得焦点", () => {
+    const { manager, window } = setup();
+    const focus = vi.spyOn(manager, "focusForEditing").mockImplementation(() => {});
+    manager.showNoteWindow(window, { focus: true });
+    manager.showNoteWindow(window, { inactive: true });
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.showInactive).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledExactlyOnceWith(window);
+    window.visible = false;
+    manager.showNoteWindow(window, { inactive: true });
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["hold", "latch"])("Windows %s 焦点事件缺失时仍可半透明和恢复, 不修改窗口坐标", (mode) => {
     let nativeFocused: unknown = null;
     const { manager, window } = setup(false, () => nativeFocused);

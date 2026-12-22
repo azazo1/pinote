@@ -285,16 +285,19 @@ export class WindowManager {
     return window;
   }
 
+  savedNoteBounds(state) {
+    const bounds = this.clampBounds(state.bounds, this.findDisplay(state).workArea);
+    return state.collapsed
+      ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
+      : bounds;
+  }
+
   open(note, openOptions = {}) {
     const existing = this.windows.get(note.id);
     if (existing && !existing.isDestroyed()) return existing;
     if (existing) this.windows.delete(note.id);
     const state = this.store.getWindowState(note.id);
-    const display = this.findDisplay(state);
-    const bounds = this.clampBounds(state.bounds, display.workArea);
-    const initialBounds = state.collapsed
-      ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
-      : bounds;
+    const initialBounds = this.savedNoteBounds(state);
     const options = {
       ...initialBounds,
       minWidth: COLLAPSED_WIDTH,
@@ -1224,7 +1227,7 @@ export class WindowManager {
     });
     shelf.once("ready-to-show", () => {
       if (this.shelfWindow === shelf && !shelf.isDestroyed() && this.store.listDockedNotes("shelf").length > 0) {
-        shelf.showInactive();
+        this.showNoteWindow(shelf, { inactive: true });
         this.armShelfHoverExpansion();
       }
     });
@@ -1717,8 +1720,7 @@ export class WindowManager {
     await this.setShelfExpanded(true);
     const shelf = this.ensureShelfWindow();
     if (!shelf) return null;
-    shelf.show();
-    this.focusForEditing(shelf);
+    this.showNoteWindow(shelf, { focus: true });
     setImmediate(() => {
       if (!shelf.isDestroyed() && this.activeDockedId === id) {
         shelf.webContents.send("app:command", initialFocus === "title" ? "focus-title" : "focus-editor");
@@ -1793,21 +1795,11 @@ export class WindowManager {
     this.sendGroupState();
   }
 
-  restoreSavedPositions() {
-    for (const id of this.windows.keys()) {
-      if (!this.store.isDocked(id)) this.restoreSavedPosition(id);
-    }
-  }
-
   restoreSavedPosition(id, focus = false) {
     const window = this.windows.get(id);
     if (!window || window.isDestroyed() || this.store.isDocked(id)) return;
     const state = this.store.getWindowState(id);
-    const display = this.findDisplay(state);
-    const bounds = this.clampBounds(state.bounds, display.workArea);
-    const target = state.collapsed
-      ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
-      : bounds;
+    const target = this.savedNoteBounds(state);
     syncCollapsedShadow(window, state.collapsed);
     this.syncTitleRegion(window, state.collapsed);
     window.setMinimumSize(COLLAPSED_WIDTH, state.collapsed ? COLLAPSED_HEIGHT : 180);
@@ -1819,8 +1811,10 @@ export class WindowManager {
 
   showNoteWindow(window, { focus = false, inactive = false } = {}) {
     if (!window || window.isDestroyed()) return false;
-    if (inactive) window.showInactive();
-    else window.show();
+    if (!window.isVisible()) {
+      if (inactive) window.showInactive();
+      else window.show();
+    }
     if (focus) this.focusForEditing(window);
     return true;
   }
@@ -1838,13 +1832,29 @@ export class WindowManager {
   }
 
   constrainAllWindows() {
-    // 透明避让不接管坐标, 显示器重排保留当前保持意图.
-    this.restoreSavedPositions();
-    if (this.getDockMode() === "shelf" && this.store.listDockedNotes("shelf").length > 0) {
-      this.setShelfExpanded(this.shelfExpanded);
-    } else {
-      this.reconcileDockSurface();
+    // 唤醒时可能连续收到显示器事件. 只校正几何位置, 不显示窗口或启动会解除避让的交互动画.
+    for (const [id, window] of this.windows) {
+      if (window.isDestroyed() || this.store.isDocked(id) || this.moveSessions.has(id)
+        || this.resizeSessions.has(id) || this.transitioningNotes.has(id) || this.animatingWindows.has(window.id)) continue;
+      const state = this.store.getWindowState(id);
+      const target = this.savedNoteBounds(state);
+      if (!sameBounds(this.noteBounds(id, window), target)) {
+        window.setBounds(target, false);
+        if (this.platform === "win32") this.rememberNoteSize(window, target);
+      }
+      // Windows 缩放比例可能单独变化, 即使位置不变也要校正收起条的点击区域.
+      if (state.collapsed) this.syncTitleRegion(window, true);
     }
+
+    const shelf = this.shelfWindow;
+    if (!shelf || shelf.isDestroyed() || this.shelfMoveSession || this.shelfNoteDragSession
+      || this.animatingWindows.has(shelf.id)) return;
+    const display = this.findShelfDisplay();
+    const target = this.shelfBounds(display, this.shelfExpanded);
+    if (sameBounds(shelf.getBounds(), target)) return;
+    shelf.setBounds(target, false);
+    shelf.webContents.send("shelf:placement", this.store.getShelfPlacement(display.id).edge);
+    if (this.shelfExpanded && this.activeDockedId) this.sendShelfWorkspace(display);
   }
 
   persistBounds(id) {
