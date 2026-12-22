@@ -303,6 +303,7 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     const initial = (await markdown())!;
     const original = readFileSync(path.join(userData, initial.slice(7, -1)));
     expect(original.toString("ascii", 8, 12)).toBe("WEBP");
+    const loaded = await image.elementHandle();
     const handle = editor.locator(".cm-md-image-handle");
     const bounds = (await handle.boundingBox())!;
     await page.mouse.move(bounds.x + 16, bounds.y + 16);
@@ -311,8 +312,10 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     await page.mouse.up();
     await expect.poll(markdown).toBe(initial.replace("[]", "[120]"));
     await expect(image).toHaveCSS("height", "60px");
+    expect(await loaded!.evaluate((node) => node.isConnected)).toBe(true);
     await editor.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
     await expect.poll(markdown).toBe(initial);
+    expect(await loaded!.evaluate((node) => node.isConnected)).toBe(true);
     await handle.click();
     await expect(image).toBeVisible();
     await installNoteMenuStub(app, "编辑 Markdown");
@@ -433,6 +436,25 @@ test("图片两侧和相邻图片之间可见光标并能插入文字", async ()
     await page.keyboard.insertText("字");
     await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
       .toBe(`字${missing}${ref}`);
+
+    // 在文末放大图片, 松手时不能先缩回占位高度再跳到新的滚动位置.
+    await editor.fill("abc\n".repeat(24) + ref);
+    await expect(images).toBeVisible();
+    const scroller = page.locator(".cm-scroller");
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const grip = (await editor.locator(".cm-md-image-handle").boundingBox())!;
+    await page.mouse.move(grip.x + 12, grip.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 62, grip.y + 12, { steps: 5 });
+    const beforeRelease = await scroller.evaluate((el) => el.scrollTop);
+    expect(beforeRelease).toBeGreaterThan(0);
+    await page.mouse.up();
+    await expect(images).toHaveCSS("width", "122px");
+    const afterRelease = await scroller.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return el.scrollTop;
+    });
+    expect(Math.abs(afterRelease - beforeRelease)).toBeLessThanOrEqual(1);
   } finally {
     await app.close();
   }

@@ -4,6 +4,12 @@ import { imageError } from "./insert";
 import { editImageMarkdown, type ImageReference } from "./markdown";
 
 const caretSpace = 2;
+type ImageElement = HTMLElement & { imageRef: ImageReference };
+
+function applyReference(root: ImageElement, ref: ImageReference) {
+  root.imageRef = ref;
+  root.style.width = Number(ref.widthText) > 0 ? `${Number(ref.widthText)}px` : "auto";
+}
 
 export class ImageWidget extends WidgetType {
   constructor(readonly ref: ImageReference) {
@@ -15,6 +21,13 @@ export class ImageWidget extends WidgetType {
       && this.ref.to - this.ref.from === other.ref.to - other.ref.from;
   }
 
+  // 宽度变化时保留已解码的图片, 避免短暂切回占位图使滚动区域塌缩.
+  updateDOM(root: ImageElement, _view: EditorView, previous: ImageWidget) {
+    if (previous.ref.source !== this.ref.source || previous.ref.description !== this.ref.description) return false;
+    applyReference(root, this.ref);
+    return true;
+  }
+
   // 两侧留白也属于图片的排版宽度, 让相邻图片为同一插入点返回相同的横坐标.
   coordsAt(dom: HTMLElement, pos: number) {
     const rect = dom.getBoundingClientRect();
@@ -24,12 +37,12 @@ export class ImageWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
-    const { source, description, widthText, label } = this.ref;
-    const root = document.createElement("span");
+    const { source, description } = this.ref;
+    const root = document.createElement("span") as ImageElement;
     root.className = "cm-md-image";
     root.style.marginInline = `${caretSpace}px`;
     root.style.maxWidth = `calc(100% - ${2 * caretSpace}px)`;
-    root.style.width = Number(widthText) > 0 ? `${Number(widthText)}px` : "auto";
+    applyReference(root, this.ref);
     const image = document.createElement("img");
     image.alt = description || "便签图片";
     image.draggable = false;
@@ -45,15 +58,16 @@ export class ImageWidget extends WidgetType {
     status.className = "cm-md-image-status";
     root.append(image, handle, status);
 
-    const length = this.ref.to - this.ref.from;
+    const length = () => root.imageRef.to - root.imageRef.from;
     const action = async (menu = false) => {
       try {
         const result = await window.noteAPI.imageAction(source, menu);
         if (!menu || result !== "edit" || !root.isConnected) return;
+        const { label, widthText } = root.imageRef;
         const from = view.posAtDOM(root);
         const end = from + 2 + label.length;
         view.dispatch({
-          effects: editImageMarkdown.of({ from, to: from + length }),
+          effects: editImageMarkdown.of({ from, to: from + length() }),
           selection: { anchor: end - widthText.length, head: end },
           scrollIntoView: true,
         });
@@ -68,7 +82,7 @@ export class ImageWidget extends WidgetType {
       const bounds = root.getBoundingClientRect();
       const after = event.clientX >= bounds.left + bounds.width / 2;
       const start = view.posAtDOM(root);
-      const anchor = after ? start + length : start;
+      const anchor = after ? start + length() : start;
       view.dispatch({ selection: { anchor }, scrollIntoView: true });
       view.focus();
     };
@@ -141,29 +155,28 @@ export class ImageWidget extends WidgetType {
       root.dataset.width = root.style.width;
       view.requestMeasure();
     };
-    const cancel = () => {
+    const finish = (restore: boolean) => {
       if (!drag) return;
-      root.style.width = drag.original;
+      if (restore) root.style.width = drag.original;
       root.classList.remove("is-resizing");
       drag = null;
       view.requestMeasure();
     };
-    handle.onlostpointercapture = cancel;
-    handle.onpointercancel = cancel;
+    handle.onlostpointercapture = handle.onpointercancel = () => finish(true);
     handle.onpointerup = (event) => {
       if (!drag || event.pointerId !== drag.id) return;
       const clicked = Math.abs(event.clientX - drag.x) < 3;
       const width = root.offsetWidth;
-      cancel();
+      finish(clicked);
       if (clicked) return;
       const from = view.posAtDOM(root) + 2;
+      const { label } = root.imageRef;
       const insert = description ? `${description}|${width}` : String(width);
       if (insert === label) return;
       view.dispatch({
         changes: { from, to: from + label.length, insert },
         annotations: isolateHistory.of("full"), userEvent: "input.resize",
       });
-      view.focus();
     };
     return root;
   }
