@@ -6,6 +6,8 @@ import log from "electron-log/main.js";
 import { configureAppLogging, installProcessErrorHandlers, logRuntimeInfo, setLogLevel } from "./app-logging.mjs";
 import { avoidanceModifierOptions, normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
 import { NoteStore } from "./note-store.mjs";
+import { ImageStore } from "./images/store.mjs";
+import { imageDialogs, registerImageIpc } from "./images/actions.mjs";
 import { ModifierWatcher } from "./input/modifier-watcher.mjs";
 import { ShortcutManager } from "./shortcut-manager.mjs";
 import { SHORTCUT_COMMANDS } from "./shortcut-settings.mjs";
@@ -95,7 +97,9 @@ function startApplication() {
       hideDock: hideDockIcon,
       isAppActive: () => process.platform === "darwin" ? app.isActive() : Boolean(BrowserWindow.getFocusedWindow()),
     });
-    sync = new SyncService(store, windows);
+    const images = new ImageStore(app.getPath("userData"), (name) => windows.broadcast("image:changed", name));
+    registerImageIpc(images);
+    sync = new SyncService(store, windows, images);
     updateWindow = new UpdateWindow();
     updateService = new UpdateService({
       store,
@@ -161,7 +165,8 @@ function startApplication() {
       windows.openMainWindow();
     });
     app.on("browser-window-blur", (_event, window) => {
-      if (quitStarted) return;
+      // 选择图片时不要把尚未写入正文的新便签判为空草稿.
+      if (quitStarted || imageDialogs.has(window)) return;
       windows.handleBrowserWindowBlur(window);
     });
     app.on("browser-window-focus", (_event, window) => {

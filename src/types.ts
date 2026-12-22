@@ -213,6 +213,11 @@ export interface NoteMenuRequest {
 }
 
 export interface NoteAPI {
+  chooseImages: () => Promise<string[]>;
+  importImage: (data: Uint8Array) => Promise<string>;
+  readImage: (name: string) => Promise<Uint8Array<ArrayBuffer> | "expired" | null>;
+  imageAction: (source: string, menu: boolean) => Promise<"edit" | undefined>;
+  onImageChanged: (callback: (name: string) => void) => () => void;
   getNote: (id: string) => Promise<{ note: Note | null; group: GroupState; capabilities: PlatformCapabilities }>;
   updateNote: (
     id: string,

@@ -23,10 +23,23 @@ ipcRenderer.on("window:avoidance", (_event, opacity) => {
 });
 window.addEventListener("DOMContentLoaded", applyAvoidance, { once: true });
 
+const imageListeners = new Set();
+ipcRenderer.on("image:changed", (_event, name) => {
+  for (const callback of imageListeners) callback(name);
+});
+
 contextBridge.exposeInMainWorld("noteAPI", {
   getNote: (id) => ipcRenderer.invoke("note:get", id),
   updateNote: (id, patch, baseRevision) => ipcRenderer.invoke("note:update", id, patch, baseRevision),
   createNote: () => ipcRenderer.invoke("note:create"),
+  chooseImages: () => ipcRenderer.invoke("image:choose"),
+  importImage: (data) => ipcRenderer.invoke("image:import", data),
+  readImage: (name) => ipcRenderer.invoke("image:read", name),
+  imageAction: (source, menu) => ipcRenderer.invoke("image:action", source, menu),
+  onImageChanged: (callback) => {
+    imageListeners.add(callback);
+    return () => imageListeners.delete(callback);
+  },
   createDockedNote: () => ipcRenderer.invoke("note:create-docked"),
   openNote: (id) => ipcRenderer.invoke("note:open", id),
   closeNote: (id) => ipcRenderer.invoke("note:close", id),

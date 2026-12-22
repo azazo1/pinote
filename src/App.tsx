@@ -1,4 +1,4 @@
-import { Tags } from "lucide-react";
+import { ImagePlus, Tags } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { ColorPicker, noteColors } from "./components/ColorPicker";
 import { IconButton } from "./components/IconButton";
@@ -518,6 +518,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
           {dateLabel(note.modifiedAt)}
         </time>
         <div className="footer-actions">
+          <IconButton icon={ImagePlus} label="插入图片" onClick={() => editorRef.current?.insertImage()} />
           <IconButton
             icon={Tags}
             label="分组与标签"

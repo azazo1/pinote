@@ -8,6 +8,7 @@ use axum::{
 use http_body_util::BodyExt;
 use pinote_sync_server::{Store, build_router, model::SyncResponse};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -78,6 +79,37 @@ async fn health_and_readiness_are_public_but_sync_requires_authentication() {
 
     let (status, _) = send_sync(app, "wrong-token", request(Vec::new(), Vec::new())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn image_rotation_keeps_upload_order_and_expiration_across_restarts() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("pinote.db");
+    let data = |id: u8| [b"RIFF\x05\0\0\0WEBP".as_slice(), &[id]].concat();
+    let image = |method: &str, id: u8, body: Vec<u8>| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/v1/images/{:x}", Sha256::digest(data(id))))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::from(body)).unwrap()
+    };
+    let app = build_router(Store::open_with_image_quota(&path, 26).await.unwrap(), TOKEN);
+    let mut unauthorized = image("PUT", 1, data(1));
+    unauthorized.headers_mut().remove("authorization");
+    assert_eq!(app.clone().oneshot(unauthorized).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(app.clone().oneshot(image("PUT", 1, data(2))).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    for id in [1, 2, 1, 3] {
+        assert!(app.clone().oneshot(image("PUT", id, data(id))).await.unwrap().status().is_success());
+    }
+    for method in ["HEAD", "GET", "PUT"] {
+        assert_eq!(app.clone().oneshot(image(method, 1, data(1))).await.unwrap().status(), StatusCode::GONE);
+    }
+    assert_eq!(app.clone().oneshot(image("HEAD", 4, vec![])).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.oneshot(image("HEAD", 2, vec![])).await.unwrap().status(), StatusCode::OK);
+    let app = build_router(Store::open_with_image_quota(&path, 13).await.unwrap(), TOKEN);
+    assert_eq!(app.clone().oneshot(image("GET", 2, vec![])).await.unwrap().status(), StatusCode::GONE);
+    let response = app.oneshot(image("GET", 3, vec![])).await.unwrap();
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), data(3));
 }
 
 #[tokio::test]

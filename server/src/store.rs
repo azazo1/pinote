@@ -16,8 +16,9 @@ const MAX_TITLE_CHARS: usize = 200;
 
 #[derive(Clone)]
 pub struct Store {
-    pool: SqlitePool,
-    writer: Arc<Mutex<()>>,
+    pub(crate) pool: SqlitePool,
+    pub(crate) writer: Arc<Mutex<()>>,
+    pub(crate) image_quota: i64,
 }
 
 #[derive(Debug)]
@@ -63,6 +64,10 @@ struct TombstoneRow {
 
 impl Store {
     pub async fn open(database_path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_image_quota(database_path, 1024 * 1024 * 1024).await
+    }
+
+    pub async fn open_with_image_quota(database_path: &Path, image_quota: i64) -> Result<Self, StoreError> {
         if let Some(parent) = database_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -82,10 +87,15 @@ impl Store {
             .await?;
         sqlx::migrate!().run(&pool).await?;
 
-        Ok(Self {
+        let store = Self {
             pool,
             writer: Arc::new(Mutex::new(())),
-        })
+            image_quota,
+        };
+        let mut transaction = store.pool.begin().await?;
+        store.rotate_images(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(store)
     }
 
     pub async fn is_ready(&self) -> Result<(), StoreError> {

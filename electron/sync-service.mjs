@@ -1,15 +1,17 @@
 import { safeStorage } from "electron";
 import log from "electron-log/main.js";
 import { SseChangeStream } from "./sync/sse-change-stream.mjs";
+import { ImageTransfer, imageNames } from "./images/transfer.mjs";
 
 const NORMAL_INTERVAL_MS = 5_000;
 const CHANGE_DELAY_MS = 750;
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 
 export class SyncService {
-  constructor(store, windows) {
+  constructor(store, windows, images) {
     this.store = store;
     this.windows = windows;
+    this.transfer = new ImageTransfer(images);
     this.token = "";
     this.timer = null;
     this.pendingTimer = null;
@@ -79,6 +81,9 @@ export class SyncService {
     const url = normalizeUrl(settings?.url);
     const nextToken = typeof settings?.token === "string" ? settings.token.trim() : "";
     if (url && !nextToken && !this.token) throw new Error("首次连接需要填写令牌");
+    this.controller?.abort();
+    await this.running?.catch(() => {});
+    this.transfer.reset();
     if (nextToken) this.token = nextToken;
     if (!url) this.token = "";
 
@@ -130,31 +135,56 @@ export class SyncService {
     const startedAt = Date.now();
     const request = this.store.buildSyncRequest();
     const controller = new AbortController();
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 10_000);
+    const connection = { url: this.store.state.sync.url, token: this.token, signal: controller.signal };
     this.controller = controller;
     try {
-      const response = await fetch(`${this.store.state.sync.url}/v1/sync`, {
+      // 上传只看本次待发送的变更. 附件失败时保留对应便签的 dirty 状态, 其余便签照常同步.
+      const ready = [];
+      let imageError;
+      for (const change of request.changes) {
+        try {
+          for (const name of imageNames(change.markdown)) {
+            if (this.store.isLocalOnly(change.id)) break;
+            await this.transfer.upload(connection, name);
+          }
+          if (!this.store.isLocalOnly(change.id)) ready.push(change);
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          imageError = error;
+        }
+      }
+      request.changes = ready.filter((change) => !this.store.isLocalOnly(change.id));
+      const response = await fetch(`${connection.url}/v1/sync`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${this.token}`,
+          authorization: `Bearer ${connection.token}`,
           "content-type": "application/json",
         },
         body: JSON.stringify(request),
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
       if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
       const snapshot = await response.json();
-      clearTimeout(timeout);
       if (this.stopped) return this.status;
       const flushed = await this.windows.flushPendingNotes();
       if (!flushed) throw new Error("等待本地便签保存超时");
       if (this.stopped) return this.status;
       const result = this.store.applySyncResponse(snapshot, request);
       this.windows.reconcileRemoteState();
+      const downloads = new Set();
+      for (const note of this.store.state.notes) {
+        if (this.store.isDraft(note.id) || this.store.isLocalOnly(note.id)) continue;
+        for (const name of imageNames(note.markdown)) downloads.add(name);
+      }
+      for (const name of downloads) {
+        try {
+          await this.transfer.download(connection, name);
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          imageError = error;
+        }
+      }
+      if (imageError) throw imageError;
       this.retryIndex = 0;
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
@@ -177,7 +207,7 @@ export class SyncService {
         log.info("同步请求已停止", { durationMs: Date.now() - startedAt });
         return this.status;
       }
-      const message = timedOut ? "请求超时" : error instanceof Error ? error.message : "未知错误";
+      const message = error?.name === "TimeoutError" ? "请求超时" : error instanceof Error ? error.message : "未知错误";
       const delay = RETRY_DELAYS_MS[Math.min(this.retryIndex, RETRY_DELAYS_MS.length - 1)];
       this.retryIndex += 1;
       this.scheduleNext(delay);
@@ -186,7 +216,6 @@ export class SyncService {
       log.error("同步失败", { message, retryInMs: delay });
       throw error;
     } finally {
-      clearTimeout(timeout);
       if (this.controller === controller) this.controller = null;
     }
   }

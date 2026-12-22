@@ -687,6 +687,7 @@ button {
 }
 
 .note-editor {
+  position: relative;
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -910,6 +911,100 @@ button {
   text-decoration: underline;
   text-decoration-color: rgb(23 108 122 / 42%);
   text-underline-offset: 0.15em;
+}
+
+.cm-md-image {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  text-indent: 0;
+  line-height: 0;
+  user-select: none;
+}
+
+.cm-md-image img:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+
+.cm-md-image-handle {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: min(24px, 100%);
+  height: min(24px, 100%);
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0;
+}
+
+.cm-md-image-handle::after {
+  content: "";
+  position: absolute;
+  inset: auto 1px 1px auto;
+  width: 10px;
+  height: 10px;
+  background: #176c7a;
+  border: 2px solid white;
+  border-radius: 3px;
+}
+
+.cm-md-image:is(:hover, :focus-within, .is-resizing) .cm-md-image-handle {
+  opacity: 1;
+}
+
+.cm-md-image.is-resizing::before {
+  content: attr(data-width);
+  position: absolute;
+  right: 18px;
+  bottom: 1px;
+  padding: 0 5px;
+  font: 12px/20px system-ui;
+  font-variant-numeric: tabular-nums;
+  background: #176c7a;
+  color: white;
+  border-radius: 3px;
+}
+
+.cm-md-image-status:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  background: color-mix(in srgb, var(--note-ink) 5%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px dashed color-mix(in srgb, var(--note-ink) 45%, transparent);
+  border-radius: 3px;
+  cursor: text;
+}
+
+.cm-md-image-status.is-expired::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  flex: none;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3l18 18M8 3h11a2 2 0 0 1 2 2v11M16 21H5a2 2 0 0 1-2-2V8m0 10 6-6 9 9'/%3E%3Ccircle cx='15' cy='8' r='1.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.note-editor .image-error {
+  position: absolute;
+  z-index: 2;
+  inset: auto 0 0;
+  border: none;
+  padding: 6px;
+  background: var(--note-ink);
+  color: white;
+  cursor: pointer;
 }
 
 .note-editor .cm-md-tag {

@@ -15,6 +15,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     auth::{AuthToken, require_auth},
+    images,
     model::{SyncRequest, SyncResponse},
     store::Store,
 };
@@ -34,6 +35,7 @@ pub fn build_router(store: Store, token: &str) -> Router {
         .route("/v1/sync", post(sync))
         .route("/v1/events", get(events))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .merge(images::routes().with_state(store.clone()))
         .route_layer(middleware::from_fn_with_state(
             AuthToken::new(token),
             require_auth,

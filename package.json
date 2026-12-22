@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "electron-log": "latest",
+    "sharp": "0.35.3",
     "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {
@@ -40,7 +41,6 @@
     "playwright": "latest",
     "react": "latest",
     "react-dom": "latest",
-    "sharp": "latest",
     "typescript": "latest",
     "vite": "latest",
     "vitest": "latest",
@@ -52,6 +52,8 @@
     "asar": true,
     "npmRebuild": false,
     "asarUnpack": [
+      "node_modules/sharp/**",
+      "node_modules/@img/**",
       "node_modules/uiohook-napi/**"
     ],
     "directories": {

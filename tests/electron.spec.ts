@@ -1,6 +1,7 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "playwright/test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 // 主进程已有正式异常日志, 测试必须接收并检查, 不能只依赖页面断言.
@@ -264,6 +265,83 @@ test("Tab and Shift+Tab indent Markdown list items", async () => {
       await editor.press("Shift+Tab");
       await expect.poll(markdownValue).toBe(markdown);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
+  const userData = path.join(tmpdir(), `pinote-images-${Date.now()}`);
+  const app = await launchTestApp({
+    args: ["."], cwd: path.resolve("."), env: { ...process.env, PINOTE_USER_DATA: userData },
+  });
+  try {
+    await expect.poll(() => app.windows().some((page) => page.url().includes("view=main"))).toBe(true);
+    const main = app.windows().find((page) => page.url().includes("view=main"))!;
+    const created = app.waitForEvent("window");
+    await main.locator(".main-create-button").click();
+    const page = await created;
+    await page.locator(".title-input").press("Enter");
+    const id = new URL(page.url()).searchParams.get("noteId")!;
+    const markdown = () => page.evaluate(async (noteId) => (await window.noteAPI.getNote(noteId)).note?.markdown, id);
+    const editor = page.locator(".cm-content");
+    await editor.fill("abc");
+    await editor.press("End");
+    await editor.evaluate(async (element) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 80;
+      canvas.getContext("2d")!.fillRect(0, 0, 140, 60);
+      const png = await new Promise<Blob>((resolve) => canvas.toBlob((data) => resolve(data!)));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([png], "test.png", { type: "image/png" }));
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const image = editor.locator(".cm-md-image img");
+    await expect(image).toBeVisible();
+    await expect.poll(markdown).toMatch(/^abc!\[\]\(images\/[a-f0-9]{64}\.webp\)$/);
+    const initial = (await markdown())!;
+    const original = readFileSync(path.join(userData, initial.slice(7, -1)));
+    expect(original.toString("ascii", 8, 12)).toBe("WEBP");
+    const handle = editor.locator(".cm-md-image-handle");
+    const bounds = (await handle.boundingBox())!;
+    await page.mouse.move(bounds.x + 16, bounds.y + 16);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x - 24, bounds.y + 16, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(markdown).toBe(initial.replace("[]", "[120]"));
+    await expect(image).toHaveCSS("height", "60px");
+    await editor.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    await expect.poll(markdown).toBe(initial);
+    await handle.click();
+    await page.keyboard.insertText("96");
+    await page.keyboard.press("End");
+    await expect.poll(markdown).toBe(initial.replace("[]", "[96]"));
+    await page.reload();
+    await expect(image).toHaveCSS("width", "96px");
+    const savePath = path.join(userData, "saved.webp");
+    await app.evaluate(({ shell, dialog, clipboard }, filePath) => {
+      clipboard.writeImage = (image) => { Object.assign(globalThis, { copiedSize: image.getSize() }); };
+      shell.openPath = async (file) => {
+        Object.assign(globalThis, { openedImage: file });
+        return "";
+      };
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, savePath);
+    await image.dblclick();
+    const opened = () => app.evaluate(() => (globalThis as typeof globalThis & { openedImage?: string }).openedImage);
+    await expect.poll(opened).toBeTruthy();
+    const file = (await opened())!;
+    expect(path.dirname(path.dirname(file))).toBe(path.resolve(tmpdir()));
+    expect(readFileSync(file).equals(original)).toBe(true);
+    await installNoteMenuStub(app, "复制图片");
+    await image.click({ button: "right" });
+    await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "copiedSize"))).toEqual({ width: 160, height: 80 });
+    await installNoteMenuStub(app, "另存为...");
+    await image.click({ button: "right" });
+    await expect.poll(() => {
+      try { return readFileSync(savePath).equals(original); } catch { return false; }
+    }).toBe(true);
   } finally {
     await app.close();
   }

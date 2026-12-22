@@ -1,6 +1,6 @@
 import { deleteCharForward, history, historyKeymap, redo, selectAll, standardKeymap, undo } from "@codemirror/commands";
 import { deleteMarkupBackward, markdown } from "@codemirror/lang-markdown";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { defaultHighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
 import {
   Decoration,
@@ -12,8 +12,11 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { emacsMotionTarget, type EmacsMotionKey } from "../editor/emacs-motion";
+import { imageInput, insertImages } from "../editor/images/insert";
+import { markdownImages } from "../editor/images/markdown";
+import { ImageWidget } from "../editor/images/widget";
 import { markdownListEnterKeyBinding } from "../editor/markdown-list-enter";
 import { backspaceMarkdownList, markdownListIndentKeyBinding } from "../editor/markdown-list-indent";
 import {
@@ -32,6 +35,7 @@ interface NoteEditorProps {
 
 export interface NoteEditorHandle {
   focus: () => void;
+  insertImage: () => void;
   undo: () => void;
   redo: () => void;
   contains: (node: Node | null) => boolean;
@@ -99,6 +103,7 @@ function buildPreviewDecorations(view: EditorView, highlightedTags: readonly str
   const atomicRanges: Array<Range<Decoration>> = [];
   const activeLine = view.state.doc.lineAt(view.state.selection.main.head).number;
   const codeBlockLines = markdownCodeBlockLines(view.state);
+  const imageLines = markdownImages(view.state);
 
   for (let lineNumber = 1; lineNumber <= view.state.doc.lines; lineNumber += 1) {
     const line = view.state.doc.line(lineNumber);
@@ -111,7 +116,16 @@ function buildPreviewDecorations(view: EditorView, highlightedTags: readonly str
     if (preview.className) {
       ranges.push(Decoration.line({ attributes: { class: preview.className } }).range(line.from));
     }
+    const images = imageLines.get(lineNumber) ?? [];
+    for (const image of images) {
+      const { head } = view.state.selection.main;
+      if (head > image.from && head < image.to) continue;
+      const range = Decoration.replace({ widget: new ImageWidget(image) }).range(image.from, image.to);
+      ranges.push(range);
+      atomicRanges.push(range);
+    }
     for (const decoration of preview.decorations) {
+      if (images.some((image) => decoration.from < image.to && decoration.to > image.from)) continue;
       if (decoration.kind === "hide") {
         const range = Decoration.replace({}).range(decoration.from, decoration.to);
         ranges.push(range);
@@ -155,7 +169,8 @@ function markdownPreviewExtension(highlightedTags: { current: readonly string[] 
         const refreshRequested = update.transactions.some((transaction) => (
           transaction.effects.some((effect) => effect.is(refreshMarkdownPreview))
         ));
-        if (update.docChanged || update.selectionSet || update.viewportChanged || refreshRequested) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged || refreshRequested
+          || syntaxTree(update.state) !== syntaxTree(update.startState)) {
           const preview = buildPreviewDecorations(update.view, highlightedTags.current);
           this.decorations = preview.decorations;
           this.atomicRanges = preview.atomicRanges;
@@ -226,6 +241,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const [imageError, setImageError] = useState("");
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const applyingExternalValue = useRef(false);
@@ -236,6 +252,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   useImperativeHandle(ref, () => ({
     focus: () => viewRef.current?.focus(),
+    insertImage: () => { if (viewRef.current) void insertImages(viewRef.current); },
     undo: () => {
       const view = viewRef.current;
       if (view) undo(view);
@@ -275,6 +292,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
             ...historyKeymap,
           ]),
           placeholder("写点什么"),
+          imageInput,
           markdownPreviewExtension(highlightedTagsRef),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !applyingExternalValue.current) {
@@ -286,8 +304,11 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     });
 
     viewRef.current = view;
+    const showError = (event: Event) => setImageError((event as CustomEvent<string>).detail);
+    view.dom.addEventListener("image-error", showError);
     if (autoFocus) view.focus();
     return () => {
+      view.dom.removeEventListener("image-error", showError);
       viewRef.current = null;
       view.destroy();
     };
@@ -306,5 +327,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     if (view) view.dispatch({ effects: refreshMarkdownPreview.of(undefined) });
   }, [highlightedTags]);
 
-  return <div ref={hostRef} className="note-editor" />;
+  return (
+    <div ref={hostRef} className="note-editor">
+      {imageError && (
+        <button className="image-error" type="button" title="关闭提示" onClick={() => setImageError("")}>
+          <span role="alert">{imageError}</span>
+        </button>
+      )}
+    </div>
+  );
 });

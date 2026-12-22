@@ -16,6 +16,9 @@ struct Cli {
     data_dir: PathBuf,
     #[arg(long, env = "PINOTE_TOKEN_FILE")]
     token_file: Option<PathBuf>,
+    /// 云端图片总容量 (MiB), 0 表示不保留图片. 单张最大 16 MiB.
+    #[arg(long, env = "PINOTE_IMAGE_QUOTA_MIB", default_value_t = 1024)]
+    image_quota_mib: u32,
 }
 
 #[tokio::main]
@@ -29,11 +32,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let database_path = cli.data_dir.join("pinote.db");
-    let store = Store::open(&database_path).await?;
+    let store = Store::open_with_image_quota(&database_path, i64::from(cli.image_quota_mib) * 1024 * 1024).await?;
     let app = build_router(store, &files.token);
     let address = SocketAddr::new(cli.host, cli.port);
     let listener = tokio::net::TcpListener::bind(address).await?;
-    info!(%address, data_dir = %cli.data_dir.display(), "Pinote 同步服务已启动");
+    info!(%address, data_dir = %cli.data_dir.display(), image_quota_mib = cli.image_quota_mib, "Pinote 同步服务已启动");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;

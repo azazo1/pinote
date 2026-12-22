@@ -119,7 +119,7 @@ function markdownExcerpt(markdown: string) {
     .slice(0, 4_000)
     .replace(/^\s{0,3}[-+*]\s+\[[ xX]\]\s+/gm, "")
     .replace(/^\s{0,3}(?:#{1,6}|>|[-+*]|\d+[.)])\s+/gm, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, label: string) => label.replace(/(?:^|\|)\d+$/, "") || "[图片]")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/```(?:\w+)?|`{1,3}|[*_~]{1,2}/g, "")
     .replace(/\\([\\`*_[\]{}()#+.!~-])/g, "$1")
