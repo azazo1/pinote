@@ -176,7 +176,7 @@ export class SyncService {
       let pull = true;
       let pending = true;
       for (let round = 0; round < 64 && pending; round++) {
-        const objects = pull ? [] : store.history.objects(128, store.excluded());
+        const objects = pull ? [] : store.history.prepareUpload(128, store.excluded());
         const response = await fetch(`${connection.url}/v2/sync`, {
           method: "POST", redirect: "error",
           headers: { authorization: `Bearer ${connection.token}`, "content-type": "application/json" },

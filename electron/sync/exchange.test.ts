@@ -40,7 +40,9 @@ it("轮询和通知不绕过编辑防抖, 连续编辑在 30 秒时建立检查�
     await vi.advanceTimersByTimeAsync(2999);
     expect(calls).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(store.history.list(0).count).toBe(2);
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(store.history.list(0).count).toBe(1);
+    expect(store.history.read(store.getNote(id).head).markdown).toBe("停笔");
   } finally {
     sync.clearScheduled();
     vi.useRealTimers();
@@ -128,8 +130,14 @@ it.runIf(process.env.PINOTE_TEST_SERVER)("双端并发, 断线重试, 空库恢�
       return response;
     });
     try { await expect(a.sync()).rejects.toThrow(); } finally { lost.mockRestore(); }
+    const unconfirmed = a.store.getNote(id).head;
+    a.store.updateContent(id, { markdown: "确认丢失后继续编辑" });
+    a.store.transaction(() => a.store.checkpoint());
+    expect(a.store.history.object(a.store.getNote(id).head).parents).toEqual([unconfirmed]);
+    a.store.updateContent(id, { markdown: "新版 A" });
     await a.sync();
     await b.sync();
+    expect(b.store.history.read(unconfirmed)).toMatchObject({ title, markdown: "新版 A" });
     await a.sync();
     const heads = a.store.history.tips(id);
     expect(heads).toHaveLength(2);
@@ -166,6 +174,8 @@ it.runIf(process.env.PINOTE_TEST_SERVER)("双端并发, 断线重试, 空库恢�
     for (let i = 0; i < 130; i++) {
       c.store.updateContent(id, { markdown: `分页 ${i}` });
       c.store.transaction(() => c.store.checkpoint());
+      // 分页用例需要 130 个独立恢复点, 模拟这些版本都已交给网络发送.
+      c.store.history.sealObjects([{ hash: c.store.getNote(id).head }]);
     }
     await c.sync();
     const slow = await device("slow");

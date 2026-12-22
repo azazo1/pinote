@@ -175,6 +175,7 @@ export class NoteStore {
     const note = this.getNote(id);
     if (!note) return null;
     if (this.isLocalOnly(id) === Boolean(localOnly)) return this.getRenderableNote(id);
+    this.history.seal(id);
     this.state.localOnlyIds = localOnly
       ? [...this.state.localOnlyIds, id]
       : this.state.localOnlyIds.filter((item) => item !== id);
@@ -245,6 +246,7 @@ export class NoteStore {
     if (!note) return null;
     const nextArchivedAt = archived ? Date.now() : null;
     if ((note.archivedAt !== null) === Boolean(archived)) return this.getRenderableNote(id);
+    this.history.seal(id);
     note.archivedAt = nextArchivedAt;
     note.modifiedAt = nextArchivedAt ?? Date.now();
     note.modifiedBy = this.state.deviceId;
@@ -274,6 +276,7 @@ export class NoteStore {
     if (!note) return false;
     const wasLocalOnly = this.isLocalOnly(id);
     this.transaction(() => {
+      this.history.seal(id);
       const saved = this.getNote(id);
       if (wasLocalOnly) {
         this.history.commit({ ...saved, id: randomUUID() }, [], true);
@@ -476,7 +479,7 @@ export class NoteStore {
 
   capture(note) {
     if (note.head && !note.dirty) return;
-    note.head = this.history.commit(note, note.head ? [note.head] : []);
+    note.head = this.history.checkpoint(note, this.state.deviceId);
     note.revision = this.history.object(note.head).seq;
     // 待发由 versions.sent 单独跟踪, 不因重试创建新的版本.
     note.dirty = false;
@@ -500,6 +503,7 @@ export class NoteStore {
     return this.transaction(() => {
       const version = this.history.read(hash);
       const { id } = version;
+      this.history.seal(id);
       if (version.deleted) throw new Error("请选择删除前的正文版本");
       const privateCopy = this.history.object(hash).hidden || this.excluded().includes(id);
       const current = this.getNote(id);
@@ -530,8 +534,9 @@ export class NoteStore {
 
   applyPage(page, capture = true) {
     return this.transaction(() => {
-      if (capture) this.checkpoint();
       this.state.anchor = this.history.accept(page, this.state.anchor);
+      // 先登记远端分支, 再判断本机叶子能否合并. 投影始终在保存本地编辑之后.
+      if (capture) this.checkpoint();
       // 分页中途不合并临时分叉, 最后一页统一投影. 中断后空页也会完成投影.
       if (page.more) return [];
       const conflicts = [];

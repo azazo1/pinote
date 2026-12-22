@@ -344,7 +344,10 @@ function registerIpc() {
   ipcMain.handle("sync:now", () => sync.syncNow());
   ipcMain.handle("history:list", (_event, offset) => {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的分页位置");
-    return store.history.list(offset);
+    const page = store.history.list(offset);
+    // 已展示给用户的恢复点不应在预览或恢复前被后台合并掉.
+    store.history.atomic(() => store.history.sealObjects(page.entries));
+    return page;
   });
   ipcMain.handle("history:read", (_event, hash) => store.history.read(validId(hash)));
   ipcMain.handle("history:restore", async (_event, hash) => {

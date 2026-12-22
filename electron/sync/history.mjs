@@ -1,27 +1,17 @@
 import { DatabaseSync } from "node:sqlite";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { decode, digest, encode, merge } from "./versions.mjs";
+import { migrateHistory } from "./history-migrations.mjs";
 
 export const initialCursor = () => ({ origin: null, cursor: 0, chain: "" });
+const SESSION_MS = 5 * 60_000;
 
 export class History {
   constructor(file) {
     this.db = new DatabaseSync(file);
     this.cache = new Map();
     this.cacheUnits = 0;
-    const version = this.db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 1) throw new Error("请使用新版客户端打开便签历史");
-    this.db.exec(`PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS working (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS versions (
-        seq INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL,
-        tip INTEGER NOT NULL, sent INTEGER NOT NULL, hidden INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS tips ON versions(id) WHERE tip=1;
-      CREATE INDEX IF NOT EXISTS pending ON versions(seq) WHERE sent=0 AND hidden=0;
-      CREATE TABLE IF NOT EXISTS attachments (name TEXT, id TEXT, PRIMARY KEY(name,id)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS transfers (name TEXT, id TEXT, PRIMARY KEY(name,id)) WITHOUT ROWID;
-      PRAGMA user_version=1;`);
+    migrateHistory(this.db);
   }
 
   atomic(fn) {
@@ -61,6 +51,24 @@ export class History {
     return result;
   }
 
+  // 读取队列和实际发送必须分开. 网络请求一旦可能发出, 重启也不能撤销冻结.
+  prepareUpload(limit, excluded) {
+    return this.atomic(() => {
+      const objects = this.objects(limit, excluded);
+      this.sealObjects(objects);
+      return objects;
+    });
+  }
+
+  sealObjects(objects) {
+    const seal = this.db.prepare("DELETE FROM editable WHERE hash=?");
+    for (const { hash } of objects) seal.run(hash);
+  }
+
+  seal(id) {
+    this.db.prepare("DELETE FROM editable WHERE id=?").run(id);
+  }
+
   object(hash) {
     const row = this.db.prepare("SELECT seq,body,id,hidden,sent FROM versions WHERE hash=?").get(hash);
     if (!row) throw new Error("缺少历史版本");
@@ -97,15 +105,20 @@ export class History {
     }
   }
 
-  insert(obj, sent, hidden = false) {
+  insert(obj, sent, hidden = false, sessionStart = null) {
     const { hash, body } = obj;
     if (digest(body) !== hash) throw new Error("版本摘要不匹配");
     const known = this.db.prepare("SELECT id FROM versions WHERE hash=?").get(hash);
     if (known) {
-      if (sent) this.db.prepare("UPDATE versions SET sent=1 WHERE hash=?").run(hash);
+      if (sent) {
+        this.sealObjects([obj]);
+        this.db.prepare("UPDATE versions SET sent=1 WHERE hash=?").run(hash);
+      }
       return known.id;
     }
     const [id, parents, , , images] = JSON.parse(body);
+    // 同一便签出现任何新版本时, 旧检查点可能成为祖先或分支, 不再可替换.
+    this.seal(id);
     for (const parent of parents) {
       const previous = this.object(parent);
       if (previous.id !== id || previous.hidden) throw new Error("父版本不匹配");
@@ -115,12 +128,55 @@ export class History {
     this.db.prepare("INSERT INTO versions(hash,id,body,tip,sent,hidden) VALUES(?,?,?,?,?,?)")
       .run(hash, id, deflateRawSync(body), Number(!hidden), Number(sent), Number(hidden));
     this.remember(hash, note);
+    const introduced = [];
     for (const image of images) {
       const name = `${image}.webp`;
-      this.db.prepare("INSERT OR IGNORE INTO attachments VALUES (?,?)").run(name, id);
+      const added = this.db.prepare("INSERT OR IGNORE INTO attachments VALUES (?,?)").run(name, id);
+      if (added.changes) introduced.push(name);
       if (!sent && !hidden) this.db.prepare("INSERT OR IGNORE INTO transfers VALUES (?,?)").run(name, id);
     }
+    if (sessionStart !== null) {
+      this.db.prepare("INSERT INTO editable VALUES(?,?,?,?)").run(id, hash, sessionStart, JSON.stringify(introduced));
+    }
     return id;
+  }
+
+  // 仅在工作稿事务内调用. 一张便签最多有一个未发布的可替换叶子.
+  checkpoint(note, deviceId) {
+    if (!this.db.isTransaction) throw new Error("检查点必须和工作稿一起保存");
+    const { id, head } = note;
+    const parents = head ? [head] : [];
+    const tips = this.tips(id);
+    if (!note.dirty || note.modifiedBy !== deviceId || tips.length !== parents.length || tips[0] !== head) {
+      return this.commit(note, parents);
+    }
+    const now = Date.now();
+    const candidate = head && this.db.prepare(`SELECT started,new_images FROM editable JOIN versions USING(id,hash)
+      WHERE id=? AND hash=? AND tip=1 AND hidden=0 AND sent=0`).get(id, head);
+    const previous = candidate && this.read(head);
+    const replace = candidate && now >= candidate.started && now - candidate.started < SESSION_MS
+      && previous.modifiedBy === deviceId && previous.archivedAt === note.archivedAt;
+    const base = replace ? this.object(head).parents : parents;
+    const obj = encode(note, base, base.length ? this.read(base[0]).markdown : "");
+    if (obj.hash === head) return head;
+    if (replace) {
+      // 只移除该叶子首次引入的引用. 祖先和其他便签的图片保护保持不变.
+      for (const name of JSON.parse(candidate.new_images)) {
+        this.db.prepare("DELETE FROM transfers WHERE name=? AND id=?").run(name, id);
+        this.db.prepare("DELETE FROM attachments WHERE name=? AND id=?").run(name, id);
+      }
+    }
+    this.insert(obj, false, false, replace ? candidate.started : now);
+    if (replace) {
+      // 先插入再删除, 保持本机 revision 递增. 失败时由外层事务恢复旧检查点.
+      const removed = this.db.prepare("DELETE FROM versions WHERE hash=? AND sent=0 AND hidden=0 AND tip=1").run(head);
+      if (!removed.changes) throw new Error("检查点已冻结");
+      if (this.cache.has(head)) {
+        this.cacheUnits -= this.cache.get(head).markdown.length;
+        this.cache.delete(head);
+      }
+    }
+    return obj.hash;
   }
 
   commit(note, parents, hidden = false) {
@@ -159,7 +215,8 @@ export class History {
   }
 
   resetRemote() {
-    this.db.exec(`UPDATE versions SET sent=0 WHERE hidden=0;
+    this.db.exec(`DELETE FROM editable;
+      UPDATE versions SET sent=0 WHERE hidden=0;
       INSERT OR IGNORE INTO transfers SELECT name,id FROM attachments
       WHERE EXISTS(SELECT 1 FROM versions WHERE versions.id=attachments.id AND hidden=0)`);
   }
