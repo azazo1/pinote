@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "playwright/test";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -287,7 +287,7 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     const editor = page.locator(".cm-content");
     await editor.fill("abc");
     await editor.press("End");
-    await editor.evaluate(async (element) => {
+    const pasteImage = () => editor.evaluate(async (element) => {
       const canvas = document.createElement("canvas");
       canvas.width = 160;
       canvas.height = 80;
@@ -297,6 +297,7 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
       clipboardData.items.add(new File([png], "test.png", { type: "image/png" }));
       element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
+    await pasteImage();
     const image = editor.locator(".cm-md-image img");
     await expect(image).toBeVisible();
     await expect.poll(markdown).toMatch(/^abc!\[\]\(images\/[a-f0-9]{64}\.webp\)$/);
@@ -350,6 +351,20 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     await expect.poll(() => {
       try { return readFileSync(savePath).equals(original); } catch { return false; }
     }).toBe(true);
+
+    // 同图两处引用的宽度不同, 删除第一处不能影响第二处或附件本身.
+    await editor.press("Control+e");
+    await pasteImage();
+    const both = initial.replace("[]", "[96]") + initial.slice(3);
+    await expect.poll(markdown).toBe(both);
+    expect(readdirSync(path.join(userData, "images"))).toEqual([path.basename(initial.slice(7, -1))]);
+    await installNoteMenuStub(app, "删除图片");
+    await image.first().click({ button: "right" });
+    await expect.poll(markdown).toBe(initial);
+    await expect(image).toHaveCSS("width", "160px");
+    expect(readFileSync(path.join(userData, initial.slice(7, -1))).equals(original)).toBe(true);
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    await expect.poll(markdown).toBe(both);
   } finally {
     await app.close();
   }
@@ -436,6 +451,10 @@ test("图片两侧和相邻图片之间可见光标并能插入文字", async ()
     await page.keyboard.insertText("字");
     await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
       .toBe(`字${missing}${ref}`);
+    await installNoteMenuStub(app, "删除图片");
+    await placeholder.click({ button: "right" });
+    await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
+      .toBe(`字${ref}`);
 
     // 在文末放大图片, 松手时不能先缩回占位高度再跳到新的滚动位置.
     await editor.fill("abc\n".repeat(24) + ref);

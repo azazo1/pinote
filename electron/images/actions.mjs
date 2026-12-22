@@ -33,6 +33,7 @@ function imageMenu(owner) {
     Menu.buildFromTemplate([
       item("打开", "open"), item("复制图片", "copy"), item("另存为...", "save"),
       { type: "separator" }, item("编辑 Markdown", "edit"),
+      { type: "separator" }, item("删除图片", "delete"),
     ]).popup({ window: owner, callback: () => setTimeout(() => resolve(null), 0) });
   });
 }
@@ -86,7 +87,7 @@ export function registerImageIpc(images) {
     if (!owner || owner.isDestroyed()) return;
     const action = menu ? await imageMenu(owner) : "open";
     if (!action || owner.isDestroyed()) return;
-    if (action === "edit") return action;
+    if (action === "edit" || action === "delete") return action;
     try {
       await exportImage(owner, images, source, action);
     } catch (error) {

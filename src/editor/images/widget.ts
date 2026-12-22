@@ -61,10 +61,22 @@ export class ImageWidget extends WidgetType {
     const length = () => root.imageRef.to - root.imageRef.from;
     const action = async (menu = false) => {
       try {
+        const doc = view.state.doc;
         const result = await window.noteAPI.imageAction(source, menu);
-        if (!menu || result !== "edit" || !root.isConnected) return;
-        const { label, widthText } = root.imageRef;
+        if (!menu || !result || !root.isConnected) return;
         const from = view.posAtDOM(root);
+        if (result === "delete") {
+          // 菜单打开期间正文可能被同步替换, 不要误删复用同一节点的另一处引用.
+          if (view.state.doc !== doc) return;
+          view.dispatch({
+            changes: { from, to: from + length(), insert: "" },
+            selection: { anchor: from },
+            annotations: isolateHistory.of("full"), userEvent: "delete.image",
+          });
+          view.focus();
+          return;
+        }
+        const { label, widthText } = root.imageRef;
         const end = from + 2 + label.length;
         view.dispatch({
           effects: editImageMarkdown.of({ from, to: from + length() }),
@@ -104,7 +116,7 @@ export class ImageWidget extends WidgetType {
       status.hidden = false;
       status.textContent = text;
       status.classList.toggle("is-expired", expired);
-      status.title = "右键编辑 Markdown";
+      status.title = "右键编辑 Markdown 或删除图片";
       view.requestMeasure();
     }
     placeholder("加载图片中...");
