@@ -30,6 +30,8 @@ pub struct SyncOutcome {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("请升级客户端以使用版本同步")]
+    HistoryEnabled,
     #[error("无法创建数据目录: {0}")]
     CreateDataDirectory(#[source] std::io::Error),
     #[error("数据库连接失败: {0}")]
@@ -79,7 +81,7 @@ impl Store {
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(SqliteSynchronous::Full)
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -108,6 +110,10 @@ impl Store {
     pub async fn sync(&self, request: SyncRequest) -> Result<SyncOutcome, StoreError> {
         let _writer = self.writer.lock().await;
         let mut transaction = self.pool.begin().await?;
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM history_origin)")
+            .fetch_one(&mut *transaction).await? {
+            return Err(StoreError::HistoryEnabled);
+        }
         let previous_revision = current_revision(&mut transaction).await?;
         let seen_at = unix_timestamp_millis();
         sqlx::query(

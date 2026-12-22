@@ -1301,6 +1301,34 @@ test("主窗口和便签窗口关键流程", async () => {
   }
 });
 
+test("版本历史可预览并恢复已删除便签", async () => {
+  const app = await launchTestApp({ args: ["."], cwd: path.resolve("."),
+    env: { ...process.env, PINOTE_USER_DATA: path.join(tmpdir(), `pinote-versions-${Date.now()}`) } });
+  try {
+    const main = await app.firstWindow();
+    await main.waitForURL(/view=main/);
+    await app.evaluate(({ dialog }) => {
+      Object.defineProperty(dialog, "showMessageBox", { configurable: true, value: async () => ({ response: 1 }) });
+    });
+    const opened = app.waitForEvent("window");
+    await main.locator(".main-create-button").click();
+    const note = await opened;
+    await note.locator(".title-input").fill("历史恢复");
+    const id = new URL(note.url()).searchParams.get("noteId")!;
+    await expect.poll(() => main.evaluate(async () => (await window.noteAPI.listNotes()).length)).toBe(1);
+    await main.evaluate((id) => window.noteAPI.deleteNote(id), id);
+    expect(await main.evaluate(() => window.noteAPI.listNotes())).toHaveLength(0);
+    await main.locator(".main-icon-button.sync-idle").click();
+    await main.locator(".version-history .settings-heading-with-action button").click();
+    await main.locator(".version-entry > button:enabled").click();
+    await expect(main.locator(".version-preview")).toBeVisible();
+    await main.locator(".version-preview button").click();
+    await expect.poll(() => main.evaluate(() => window.noteAPI.listNotes())).toMatchObject([{ id, title: "历史恢复" }]);
+  } finally {
+    await app.close();
+  }
+});
+
 test("归档便签显示 checkbox 并可恢复", async () => {
   const app = await launchTestApp({
     args: ["."],

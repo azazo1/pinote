@@ -206,7 +206,7 @@ function startApplication() {
         if (!flushed && windows) flushed = await windows.flushPendingNotes();
         if (!flushed && !quitForUpdate) throw new Error("仍有便签内容未保存");
         await sync?.stop();
-        await store?.save();
+        if (store && !store.loadFailed && !await store.save()) throw new Error("无法保存便签");
         completed = true;
       } catch (error) {
         log.error("退出前保存失败", error);
@@ -278,8 +278,9 @@ function registerIpc() {
     };
     const result = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
     if (result.response !== 1) return;
+    if (!await windows.flushPendingNotes()) throw new Error("删除前无法保存便签");
     windows.remove(id);
-    sync.schedule();
+    if (!sync.diverged) void sync.syncNow().catch(() => {});
   });
   ipcMain.handle("note:set-archived", (_event, id, archived) => {
     const note = windows.setNoteArchived(validId(id), Boolean(archived));
@@ -341,6 +342,26 @@ function registerIpc() {
   ipcMain.handle("sync:get-status", () => sync.getStatus());
   ipcMain.handle("sync:configure", (_event, settings) => sync.configure(settings));
   ipcMain.handle("sync:now", () => sync.syncNow());
+  ipcMain.handle("history:list", (_event, offset) => {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的分页位置");
+    return store.history.list(offset);
+  });
+  ipcMain.handle("history:read", (_event, hash) => store.history.read(validId(hash)));
+  ipcMain.handle("history:restore", async (_event, hash) => {
+    if (!await windows.flushPendingNotes()) throw new Error("当前编辑尚未保存");
+    const id = store.restore(validId(hash));
+    windows.reconcileRemoteState();
+    sync.schedule();
+    return id;
+  });
+  ipcMain.handle("history:reconnect", async () => {
+    const url = sync.getSettings().url;
+    const result = await dialog.showMessageBox({ type: "warning", buttons: ["取消", "确认合并"],
+      defaultId: 0, cancelId: 0, message: "确认这是要同步的服务端?",
+      detail: `${url}\n将合并双方历史并补传所有非仅本地版本, 包括已删除便签的历史和相关图片. 请先核对服务地址和备份.` });
+    if (result.response === 1 && url === sync.getSettings().url) return sync.reconnect();
+    return sync.getStatus();
+  });
   ipcMain.handle("settings:get", () => getAppSettings());
   ipcMain.handle("settings:update-general", (_event, patch) => updateGeneralSettings(patch));
   ipcMain.handle("settings:update-shortcut", (_event, id, patch) => {
@@ -764,7 +785,7 @@ function sanitizePatch(patch) {
   if (!patch || typeof patch !== "object") return {};
   const safe = {};
   if (typeof patch.title === "string") safe.title = truncateCodePoints(patch.title, 200);
-  if (typeof patch.markdown === "string") safe.markdown = patch.markdown.slice(0, 2_000_000);
+  if (typeof patch.markdown === "string") safe.markdown = patch.markdown;
   if (typeof patch.color === "string") safe.color = patch.color.slice(0, 32);
   if (typeof patch.groupName === "string") safe.groupName = truncateCodePoints(patch.groupName.trim(), 80).trim();
   if (Array.isArray(patch.tags)) safe.tags = sanitizeTags(patch.tags);

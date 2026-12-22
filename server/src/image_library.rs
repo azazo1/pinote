@@ -48,7 +48,8 @@ fn db_error(cause: sqlx::Error) -> StatusCode {
 // 与定期清理使用相同的保守匹配. 同一便签重复插图只计一次.
 async fn sources(tx: &mut Transaction<'_, Sqlite>) -> Result<HashMap<String, Vec<Source>>, StatusCode> {
     let rows = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, title, markdown FROM notes WHERE instr(markdown, 'images/') > 0",
+        "SELECT id, title, markdown FROM notes WHERE instr(markdown, 'images/') > 0 AND NOT EXISTS(SELECT 1 FROM history_origin) \
+         UNION ALL SELECT note_id, '历史版本', 'images/' || digest || '.webp' FROM history_images",
     )
     .fetch_all(&mut **tx)
     .await

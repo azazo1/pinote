@@ -64,11 +64,13 @@ it("最后一处引用移除后跨重启计时, 不清理归档或仅本地便�
   await clean(now - IMAGE_GRACE_MS);
   expect(await images.has(name)).toBe(true);
   store.updateContent(second.id, { markdown: "" });
+  const unused = await images.put(Buffer.from("RIFFxxxxWEBPunused"));
   expect(await clean(now)).toBe(0);
   const restarted = await open(directory);
   expect(await restarted.clean(now + IMAGE_GRACE_MS - 1)).toBe(0);
   expect(await restarted.clean(now + IMAGE_GRACE_MS)).toBe(1);
-  expect(await images.has(name)).toBe(false);
+  expect(await images.has(unused)).toBe(false);
+  expect(await images.has(name)).toBe(true);
   expect(await readFile(extra)).toEqual(data);
 });
 

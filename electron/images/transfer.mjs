@@ -35,7 +35,7 @@ export class ImageTransfer {
     return fetch(`${connection.url}/v1/images/${name.slice(0, 64)}`, {
       method, body, redirect: "error",
       headers: { ...headers, authorization: `Bearer ${connection.token}` },
-      signal: AbortSignal.any([connection.signal, AbortSignal.timeout(30_000)]),
+      signal: AbortSignal.any([connection.signal, AbortSignal.timeout(method === "HEAD" ? 30_000 : 300_000)]),
     });
   }
 

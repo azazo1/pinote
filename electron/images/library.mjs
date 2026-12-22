@@ -10,6 +10,10 @@ function sources(store) {
       index.get(name).push({ id, title });
     }
   }
+  for (const { id, name } of store.history.images()) {
+    if (!index.has(name)) index.set(name, []);
+    if (!index.get(name).some((note) => note.id === id)) index.get(name).push({ id, title: "历史版本" });
+  }
   return index;
 }
 

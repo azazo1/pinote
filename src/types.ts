@@ -288,6 +288,10 @@ export interface NoteAPI {
   getSyncStatus: () => Promise<SyncStatus>;
   configureSync: (settings: { url: string; token: string }) => Promise<SyncSettings>;
   syncNow: () => Promise<SyncStatus>;
+  reconnectHistory: () => Promise<SyncStatus>;
+  listHistory: (offset: number) => Promise<HistoryPage>;
+  readHistory: (hash: string) => Promise<Pick<Note, "markdown" | "title" | "groupName" | "tags" | "archivedAt">>;
+  restoreHistory: (hash: string) => Promise<string>;
   getAppSettings: () => Promise<AppSettings>;
   updateGeneralSettings: (
     patch: Partial<Omit<GeneralSettings, "launchAtLoginSupported" | "hideDockOnMainCloseSupported">>,
@@ -329,7 +333,17 @@ export interface SyncSettings {
   tokenPersistent: boolean;
 }
 
+export interface HistoryPage {
+  count: number;
+  bytes: number;
+  entries: Array<{
+    hash: string; id: string; seq: number; title: string; modifiedAt: number;
+    deleted: boolean; hidden: boolean; conflict: boolean;
+  }>;
+}
+
 export interface SyncStatus {
+  diverged?: boolean;
   state: "idle" | "syncing" | "synced" | "error";
   message: string;
   syncedAt?: number;

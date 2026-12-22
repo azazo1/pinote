@@ -480,6 +480,63 @@
   padding: 0;
 }
 
+.version-history {
+  color: #42463f;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-history h2 {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.version-history button {
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  color: #2f3c2a;
+  background: #dfe5da;
+  cursor: pointer;
+  font: inherit;
+}
+
+.version-entry {
+  border-top: 1px solid #dedfd8;
+}
+
+.version-entry > button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+  padding-block: 10px;
+  background: transparent;
+  text-align: left;
+}
+
+.version-entry time, .version-entry small { color: #585f52; }
+.version-history button:disabled { color: #696a62; cursor: default; }
+.version-history button:enabled:hover { background: #e5ebdf; }
+.version-history button:enabled:active, .version-entry button[aria-expanded="true"] { background: #d5e0ce; }
+.version-history button:focus-visible { outline: 2px solid #65785a; }
+.version-preview { padding: 12px; user-select: text; }
+.version-preview details { margin-bottom: 12px; }
+.version-preview summary { cursor: pointer; }
+.version-preview pre {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.6;
+}
+
 .about-product {
   display: flex;
   align-items: center;

@@ -5,6 +5,7 @@ import { AboutSettingsSection } from "./AboutSettingsSection";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import { ShortcutSettingsSection } from "./ShortcutSettingsSection";
 import { SyncSettingsForm } from "./SyncSettingsForm";
+import { VersionHistory } from "./VersionHistory";
 
 export type SettingsSection = "general" | "shortcuts" | "sync" | "about";
 
@@ -74,6 +75,7 @@ export function SettingsCenter({ section, status, onSection, onStatus }: Setting
             <section className="settings-group" aria-label="云同步连接">
               <SyncSettingsForm status={status} onStatus={onStatus} />
             </section>
+            <VersionHistory />
           </div>
         ) : (
           <AboutSettingsSection info={info} settings={settings.general} onSettings={setSettings} />

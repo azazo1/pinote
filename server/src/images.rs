@@ -79,6 +79,15 @@ async fn upload(
     }
     let _writer = store.writer.lock().await;
     let mut tx = store.pool.begin().await.map_err(db_error)?;
+    // v2 满额时拒绝新写入, 不淘汰已经确认的附件, 也不把新图标记为永久过期.
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM history_origin)")
+        .fetch_one(&mut *tx).await.map_err(db_error)? {
+        let used: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(length(data)),0) FROM images WHERE digest != ?")
+            .bind(&digest).fetch_one(&mut *tx).await.map_err(db_error)?;
+        if used + data.len() as i64 > store.image_quota {
+            return Err(StatusCode::INSUFFICIENT_STORAGE);
+        }
+    }
     // 单张超过整个限额时只记录过期状态, 不挤掉所有已有图片.
     let fits = data.len() as i64 <= store.image_quota;
     let result = sqlx::query("INSERT INTO images (digest, data, uploaded_at) VALUES (?, ?, ?) ON CONFLICT(digest) DO NOTHING")
@@ -101,7 +110,8 @@ impl Store {
         // SQLite 的 length(BLOB) 只读取长度. 按插入顺序保留能放下的最新连续区间.
         let result = sqlx::query(
             "WITH sizes AS (SELECT sequence, SUM(length(data)) OVER (ORDER BY sequence DESC) AS used \
-             FROM images WHERE data IS NOT NULL) \
+             FROM images WHERE data IS NOT NULL AND NOT EXISTS(SELECT 1 FROM history_origin) \
+             AND NOT EXISTS(SELECT 1 FROM notes WHERE instr(markdown, 'images/' || images.digest || '.webp') > 0)) \
              UPDATE images SET data = NULL WHERE sequence IN (SELECT sequence FROM sizes WHERE used > ?)",
         )
         .bind(self.image_quota)

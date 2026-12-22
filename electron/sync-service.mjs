@@ -1,11 +1,13 @@
 import { safeStorage } from "electron";
 import log from "electron-log/main.js";
 import { SseChangeStream } from "./sync/sse-change-stream.mjs";
-import { ImageTransfer, imageNames } from "./images/transfer.mjs";
+import { ImageTransfer } from "./images/transfer.mjs";
+import { initialCursor } from "./sync/history.mjs";
 
 const NORMAL_INTERVAL_MS = 5_000;
-const CHANGE_DELAY_MS = 750;
-const RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+const CHANGE_DELAY_MS = 3_000;
+const MAX_CHANGE_DELAY_MS = 30_000;
+const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 40_000, 60_000];
 
 export class SyncService {
   constructor(store, windows, images) {
@@ -20,7 +22,7 @@ export class SyncService {
     this.stopped = false;
     this.retryIndex = 0;
     this.status = { state: "idle", message: "同步未启用" };
-    this.events = new SseChangeStream(() => void this.syncNow().catch(() => {}));
+    this.events = new SseChangeStream(() => this.automaticSync());
   }
 
   initialize() {
@@ -62,6 +64,7 @@ export class SyncService {
     clearTimeout(this.pendingTimer);
     this.timer = null;
     this.pendingTimer = null;
+    this.firstChange = null;
   }
 
   getSettings() {
@@ -112,94 +115,105 @@ export class SyncService {
     return Boolean(this.store.state.sync.url && this.token);
   }
 
-  schedule() {
-    if (this.stopped || !this.isConfigured()) return;
-    clearTimeout(this.pendingTimer);
-    this.pendingTimer = setTimeout(() => void this.syncNow().catch(() => {}), CHANGE_DELAY_MS);
+  async reconnect() {
+    if (this.running || !this.diverged || !this.isConfigured()) throw new Error("请重新检查同步状态");
+    this.store.transaction(() => {
+      this.store.state.anchor = initialCursor();
+      this.store.history.resetRemote();
+    });
+    this.transfer.reset();
+    this.diverged = false;
+    return this.syncNow();
   }
 
-  syncNow() {
+  schedule() {
+    if (this.stopped || !this.isConfigured()) return;
+    const now = Date.now();
+    this.firstChange ??= now;
+    clearTimeout(this.pendingTimer);
+    const delay = Math.min(CHANGE_DELAY_MS, Math.max(0, this.firstChange + MAX_CHANGE_DELAY_MS - now));
+    this.pendingTimer = setTimeout(() => {
+      this.pendingTimer = null;
+      this.automaticSync();
+    }, delay);
+  }
+
+  automaticSync() {
+    if (!this.pendingTimer && !this.diverged) void this.syncNow(false).catch(() => {});
+  }
+
+  syncNow(manual = true) {
     if (this.stopped) return Promise.resolve(this.status);
     if (!this.isConfigured()) return Promise.resolve({ state: "idle", message: "同步未启用" });
     if (this.running) return this.running;
-    clearTimeout(this.timer);
-    this.running = this.performSync().finally(() => {
+    const forceCheckpoint = manual || (this.firstChange != null && Date.now() >= this.firstChange + MAX_CHANGE_DELAY_MS);
+    this.clearScheduled();
+    this.running = this.performSync(forceCheckpoint).finally(() => {
       this.running = null;
     });
     return this.running;
   }
 
-  async performSync() {
+  async performSync(forceCheckpoint) {
     if (this.stopped) return this.status;
     this.broadcast({ state: "syncing", message: "正在同步" });
     const startedAt = Date.now();
-    const request = this.store.buildSyncRequest();
     const controller = new AbortController();
     const connection = { url: this.store.state.sync.url, token: this.token, signal: controller.signal };
     this.controller = controller;
     try {
-      // 上传只看本次待发送的变更. 附件失败时保留对应便签的 dirty 状态, 其余便签照常同步.
-      const ready = [];
-      let imageError;
-      for (const change of request.changes) {
-        try {
-          for (const name of imageNames(change.markdown)) {
-            if (this.store.isLocalOnly(change.id)) break;
-            await this.transfer.upload(connection, name);
-          }
-          if (!this.store.isLocalOnly(change.id)) ready.push(change);
-        } catch (error) {
-          controller.signal.throwIfAborted();
-          imageError = error;
+      const { store } = this;
+      const flush = async () => {
+        if (!await this.windows.flushPendingNotes()) throw new Error("等待本地便签保存超时");
+        controller.signal.throwIfAborted();
+      };
+      await flush();
+      // 轮询或事件可能恰好刷出了编辑器积累的输入, 不能因此绕过编辑防抖.
+      if (forceCheckpoint || !this.pendingTimer) store.transaction(() => store.checkpoint());
+      let changes = 0;
+      let conflicts = [];
+      // 先核对历史锚点再发送本机正文和图片, 避免空库或错误地址接收数据.
+      let pull = true;
+      let pending = true;
+      for (let round = 0; round < 64 && pending; round++) {
+        const objects = pull ? [] : store.history.objects(128, store.excluded());
+        const response = await fetch(`${connection.url}/v2/sync`, {
+          method: "POST", redirect: "error",
+          headers: { authorization: `Bearer ${connection.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ ...store.state.anchor, objects }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
+        });
+        if (response.status === 409) {
+          this.diverged = true;
+          throw new Error("服务端已更换或回滚, 请在同步设置中确认后重新合并");
         }
+        if (!response.ok) throw new Error(`服务器返回 ${response.status}, 请检查同步服务版本`);
+        const page = await response.json();
+        await flush();
+        conflicts = store.applyPage(page, !this.pendingTimer);
+        changes += objects.length;
+        pull = page.more;
+        pending = pull || store.history.objects(1, store.excluded()).length > 0;
+        if (!pull) this.windows.reconcileRemoteState();
       }
-      request.changes = ready.filter((change) => !this.store.isLocalOnly(change.id));
-      const response = await fetch(`${connection.url}/v1/sync`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${connection.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(request),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-      });
-      if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
-      const snapshot = await response.json();
-      if (this.stopped) return this.status;
-      const flushed = await this.windows.flushPendingNotes();
-      if (!flushed) throw new Error("等待本地便签保存超时");
-      if (this.stopped) return this.status;
-      const result = this.store.applySyncResponse(snapshot, request);
-      this.windows.reconcileRemoteState();
-      const downloads = new Set();
-      for (const note of this.store.state.notes) {
-        if (this.store.isDraft(note.id) || this.store.isLocalOnly(note.id)) continue;
-        for (const name of imageNames(note.markdown)) downloads.add(name);
-      }
-      for (const name of downloads) {
-        try {
-          await this.transfer.download(connection, name);
-        } catch (error) {
-          controller.signal.throwIfAborted();
-          imageError = error;
-        }
-      }
-      if (imageError) throw imageError;
+      // 正文先确认. 已提交引用保护图片, 单张传输失败不会阻止其他便签或丢掉重试记录.
+      if (!pending) await this.syncAttachments(connection);
+      controller.signal.throwIfAborted();
+      pending ||= store.state.notes.some((n) => n.dirty && !store.isLocalOnly(n.id) && !store.isDraft(n.id))
+        || store.history.objects(1, store.excluded()).length > 0;
+      this.diverged = false;
       this.retryIndex = 0;
-      clearTimeout(this.pendingTimer);
-      this.pendingTimer = null;
-      this.scheduleNext(result.pending ? CHANGE_DELAY_MS : NORMAL_INTERVAL_MS);
+      this.scheduleNext(pending && !this.pendingTimer ? 750 : NORMAL_INTERVAL_MS);
       const status = {
-        state: "synced",
-        message: result.conflicts.length > 0 ? `同步完成, 已保留 ${result.conflicts.length} 个冲突副本` : "同步完成",
+        state: pending ? "syncing" : "synced",
+        message: pending ? "正在同步历史版本" : conflicts.length ? `${conflicts.length} 张便签有分叉, 请在同步设置中查看` : "同步完成",
         syncedAt: Date.now(),
       };
       this.broadcast(status);
       log.info("同步完成", {
         durationMs: Date.now() - startedAt,
-        changes: request.changes.length,
-        deletions: request.deletions.length,
-        conflicts: result.conflicts.length,
+        changes,
+        conflicts: conflicts.length,
       });
       return status;
     } catch (error) {
@@ -208,10 +222,11 @@ export class SyncService {
         return this.status;
       }
       const message = error?.name === "TimeoutError" ? "请求超时" : error instanceof Error ? error.message : "未知错误";
-      const delay = RETRY_DELAYS_MS[Math.min(this.retryIndex, RETRY_DELAYS_MS.length - 1)];
+      const backoff = RETRY_DELAYS_MS[Math.min(this.retryIndex, RETRY_DELAYS_MS.length - 1)];
+      const delay = Math.round(backoff * (0.8 + Math.random() * 0.2));
       this.retryIndex += 1;
-      this.scheduleNext(delay);
-      const status = { state: "error", message: `同步失败: ${message}` };
+      if (!this.diverged) this.scheduleNext(delay);
+      const status = { state: "error", message: `同步失败: ${message}`, diverged: this.diverged };
       this.broadcast(status);
       log.error("同步失败", { message, retryInMs: delay });
       throw error;
@@ -220,11 +235,40 @@ export class SyncService {
     }
   }
 
+  async syncAttachments(connection) {
+    const { history } = this.store;
+    const uploads = new Set(history.uploads().filter(({ id }) => !this.store.excluded().includes(id)).map(({ name }) => name));
+    const seen = new Set();
+    const { images } = this.transfer;
+    let failure;
+    for (const { name, id } of history.images(true)) {
+      if (seen.has(name) || this.store.excluded().includes(id)) continue;
+      seen.add(name);
+      try {
+        if (uploads.has(name)) {
+          await this.transfer.upload(connection, name);
+          if (this.transfer.confirmed.has(name)) history.uploaded(name);
+        }
+        await this.transfer.download(connection, name);
+        if (images.expired.has(name) || images.skipped[name]) {
+          if (uploads.has(name)) history.uploaded(name);
+        } else if (!await images.has(name)) {
+          throw new Error("图片暂不可用");
+        }
+      } catch (error) {
+        connection.signal.throwIfAborted();
+        failure ??= error;
+        if (error.name === "TimeoutError" || error instanceof TypeError) break;
+      }
+    }
+    if (failure) throw new Error(`正文已保存, 附件待重试: ${failure.message}`);
+  }
+
   scheduleNext(delay) {
     if (this.stopped) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.isConfigured()) void this.syncNow().catch(() => {});
+      if (this.isConfigured()) this.automaticSync();
       else this.scheduleNext(NORMAL_INTERVAL_MS);
     }, delay);
   }

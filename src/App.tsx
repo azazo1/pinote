@@ -57,6 +57,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({ state: "idle", message: "同步未启用" });
   const saveTimer = useRef<number | null>(null);
+  const firstEditAt = useRef<number | null>(null);
   const pendingPatch = useRef<ContentPatch>({});
   const pendingBaseRevision = useRef<number | null>(null);
   const inFlightBatches = useRef<PendingBatch[]>([]);
@@ -85,6 +86,7 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
   }, []);
 
   const flushPendingPatch = useCallback(async () => {
+    firstEditAt.current = null;
     if (saveTimer.current) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -163,9 +165,11 @@ export const NoteWorkspace = forwardRef<NoteWorkspaceHandle, NoteWorkspaceProps>
     }
     pendingPatch.current = { ...pendingPatch.current, ...patch };
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    const now = performance.now();
+    firstEditAt.current ??= now;
     saveTimer.current = window.setTimeout(() => {
-      void flushPendingPatch();
-    }, 280);
+      void flushPendingPatch().catch(() => {});
+    }, Math.min(280, Math.max(0, firstEditAt.current + 2_000 - now)));
   }, [flushPendingPatch]);
 
   const applyContentPatch = useCallback((patch: ContentPatch) => {

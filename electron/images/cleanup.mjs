@@ -31,6 +31,7 @@ export async function cleanImages(store, images, flush, now = Date.now()) {
   const unused = Object.fromEntries(files.map((name) => [name, pending[name] ?? now]));
   // 直接扫描全部便签, 包括草稿, 归档, 仅本地便签和冲突副本.
   for (const note of store.state.notes) retainImages(unused, note.markdown);
+  for (const { name } of store.history.images()) delete unused[name];
   const names = Object.keys(unused);
   const previous = Object.keys(pending);
   const due = names.filter((name) => now - unused[name] >= IMAGE_GRACE_MS);
@@ -42,7 +43,7 @@ export async function cleanImages(store, images, flush, now = Date.now()) {
   let removed = 0;
   for (const name of due) {
     // 保存窗口的未提交内容, 重新导入或同步都可能取消计时.
-    if (pending[name] !== unused[name]) continue;
+    if (pending[name] !== unused[name] || store.history.db.prepare("SELECT 1 FROM attachments WHERE name=?").get(name)) continue;
     try {
       await images.removeUnused(name);
     } catch (error) {

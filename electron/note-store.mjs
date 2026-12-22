@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdirSync, readFileSync } from "node:fs";
+import { History, initialCursor } from "./sync/history.mjs";
 import path from "node:path";
 import log from "electron-log/main.js";
 import { normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
@@ -18,29 +19,40 @@ const DOCK_STATES = new Set(["free", "shelf", "inline"]);
 export class NoteStore {
   constructor(userDataPath, platform = process.platform) {
     this.filePath = path.join(userDataPath, "notes.json");
-    this.tempPath = path.join(userDataPath, "notes.json.tmp");
+    this.historyPath = path.join(userDataPath, "notes.sqlite");
     this.platform = platform;
     this.state = createEmptyState(platform);
     this.draftIds = new Set();
-    this.writeQueue = Promise.resolve();
+    this.loadFailed = false;
   }
 
   async load() {
     this.canCleanImages = false;
     try {
-      const raw = await readFile(this.filePath, "utf8");
-      const saved = JSON.parse(raw);
-      this.state = normalizeState(saved, this.platform);
-      this.canCleanImages = Array.isArray(saved?.notes);
+      this.openHistory();
+      let raw = this.history.load();
+      if (raw === undefined) {
+        try {
+          raw = readFileSync(this.filePath, "utf8");
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+      }
+      if (raw !== undefined) {
+        const saved = JSON.parse(raw);
+        if (!Array.isArray(saved?.notes) || saved.version > CURRENT_VERSION) throw new Error("便签存储格式无效");
+        this.state = normalizeState(saved, this.platform);
+      }
+      this.draftIds.clear();
+      this.loadFailed = false;
+      this.persist();
+      this.canCleanImages = true;
       log.info("便签数据已加载", { notes: this.state.notes.length, version: this.state.version });
     } catch (error) {
-      this.canCleanImages = error?.code === "ENOENT";
-      if (error?.code !== "ENOENT") log.error("读取便签数据失败", error);
-      this.state = createEmptyState(this.platform);
+      this.loadFailed = true;
+      throw error;
     }
 
-    this.draftIds.clear();
-    await this.save();
     return this.state;
   }
 
@@ -184,10 +196,13 @@ export class NoteStore {
   updateContent(id, patch, baseRevision) {
     const note = this.getNote(id);
     if (!note) return null;
+    if (typeof patch.markdown === "string" && (patch.markdown.length > 2_000_000 || !patch.markdown.isWellFormed())) {
+      throw new Error("正文超过长度限制或包含不完整字符, 请分段保存");
+    }
     const expectedRevision = Number.isInteger(baseRevision) && baseRevision >= 0 ? baseRevision : note.revision;
     const next = {
       title: typeof patch.title === "string" ? truncateCodePoints(patch.title, 200) : note.title,
-      markdown: typeof patch.markdown === "string" ? patch.markdown.slice(0, 2_000_000) : note.markdown,
+      markdown: typeof patch.markdown === "string" ? patch.markdown : note.markdown,
       color: typeof patch.color === "string" ? patch.color.slice(0, 32) : note.color,
       groupName: typeof patch.groupName === "string" ? normalizeGroupName(patch.groupName) : note.groupName,
       tags: Array.isArray(patch.tags) ? normalizeTags(patch.tags) : note.tags,
@@ -200,7 +215,10 @@ export class NoteStore {
       next.color === note.color &&
       next.groupName === note.groupName &&
       equalStringArrays(next.tags, note.tags)
-    ) return this.getRenderableNote(id);
+    ) {
+      if (!this.isDraft(id)) this.persist();
+      return this.getRenderableNote(id);
+    }
     note.title = next.title;
     note.markdown = next.markdown;
     if (markdownChanged) retainImages(this.state.unreferencedImages, note.markdown);
@@ -218,7 +236,7 @@ export class NoteStore {
       this.draftIds.delete(id);
       log.info("临时便签已转为正式便签", { id });
     }
-    void this.save();
+    if (!this.isDraft(id)) this.persist();
     return this.getRenderableNote(id);
   }
 
@@ -255,20 +273,21 @@ export class NoteStore {
     const note = this.getNote(id);
     if (!note) return false;
     const wasLocalOnly = this.isLocalOnly(id);
-    this.state.notes = this.state.notes.filter((item) => item.id !== id);
-    delete this.state.windows[id];
-    this.state.localOnlyIds = this.state.localOnlyIds.filter((item) => item !== id);
-    // 仅本地便签的删除是纯本地操作, 不向云端广播 tombstone.
-    if (!wasLocalOnly) {
-      this.state.deleted = this.state.deleted.filter((item) => item.id !== id);
-      this.state.deleted.push({
-        id,
-        baseRevision: note.revision,
-        deletedAt: Date.now(),
-        dirty: true,
-      });
-    }
-    void this.save();
+    this.transaction(() => {
+      const saved = this.getNote(id);
+      if (wasLocalOnly) {
+        this.history.commit({ ...saved, id: randomUUID() }, [], true);
+        this.state.privateDeleted.push(id);
+      } else {
+        this.capture(saved);
+        const deletedAt = Date.now();
+        this.history.commit(deletion(id, deletedAt, this.state.deviceId), [saved.head]);
+        this.state.deleted.push({ id, baseRevision: note.revision, deletedAt, dirty: true, captured: true });
+      }
+      this.state.notes = this.state.notes.filter((item) => item.id !== id);
+      delete this.state.windows[id];
+      this.state.localOnlyIds = this.state.localOnlyIds.filter((item) => item !== id);
+    });
     log.info("已删除便签", { id, baseRevision: note.revision, localOnly: wasLocalOnly });
     return true;
   }
@@ -383,9 +402,9 @@ export class NoteStore {
         continue;
       }
 
-      if (remote) {
+      if (remote && remote.revision >= local.revision) {
         nextNotes.push(normalizeContentNote({ ...remote, dirty: false }, this.state.deviceId));
-      } else if (!remoteDeleted.has(local.id) && local.dirty) {
+      } else if (!(remoteDeleted.get(local.id)?.revision > local.revision)) {
         nextNotes.push(local);
       }
     }
@@ -415,27 +434,137 @@ export class NoteStore {
     };
   }
 
-  async save() {
-    this.writeQueue = this.writeQueue
-      .then(async () => {
-        const persistedNotes = this.state.notes.filter((note) => !this.isDraft(note.id));
-        const persistedIds = new Set(persistedNotes.map((note) => note.id));
-        const persistedWindows = Object.fromEntries(
-          Object.entries(this.state.windows).filter(([id]) => persistedIds.has(id)),
-        );
-        const persistedState = { ...this.state, notes: persistedNotes, windows: persistedWindows };
-        await mkdir(path.dirname(this.filePath), { recursive: true });
-        await writeFile(this.tempPath, JSON.stringify(persistedState, null, 2), "utf8");
-        await rename(this.tempPath, this.filePath);
-        return true;
-      })
-      .catch((error) => {
-        log.error("保存便签数据失败", error);
-        return false;
-      });
-    return this.writeQueue;
+  openHistory() {
+    if (this.history) return;
+    mkdirSync(path.dirname(this.filePath), { recursive: true });
+    this.history = new History(this.historyPath);
   }
 
+  persist() {
+    if (this.loadFailed) throw new Error("便签读取失败, 禁止覆盖");
+    this.openHistory();
+    const notes = this.state.notes.filter((note) => !this.isDraft(note.id));
+    const windows = Object.fromEntries(notes.map(({ id }) => [id, this.state.windows[id]]));
+    this.history.save({ ...this.state, notes, windows });
+  }
+
+  async save() {
+    try {
+      this.persist();
+      return true;
+    } catch (error) {
+      log.error("保存便签数据失败", error);
+      return false;
+    }
+  }
+
+  transaction(fn) {
+    const before = this.state;
+    this.state = { ...before, notes: before.notes.map((note) => ({ ...note })), windows: { ...before.windows },
+      privateDeleted: [...before.privateDeleted], deleted: before.deleted.map((item) => ({ ...item })) };
+    try {
+      return this.history.atomic(() => {
+        const result = fn();
+        this.persist();
+        return result;
+      });
+    } catch (error) {
+      this.state = before;
+      throw error;
+    }
+  }
+
+  capture(note) {
+    if (note.head && !note.dirty) return;
+    note.head = this.history.commit(note, note.head ? [note.head] : []);
+    note.revision = this.history.object(note.head).seq;
+    // 待发由 versions.sent 单独跟踪, 不因重试创建新的版本.
+    note.dirty = false;
+  }
+
+  checkpoint() {
+    for (const note of this.state.notes) {
+      if (!this.isDraft(note.id) && !this.isLocalOnly(note.id)) this.capture(note);
+    }
+    for (const item of this.state.deleted) {
+      if (!item.captured) this.history.commit(deletion(item.id, item.deletedAt, this.state.deviceId), []);
+    }
+    this.state.deleted = [];
+  }
+
+  excluded() {
+    return [...this.state.localOnlyIds, ...this.state.privateDeleted, ...this.draftIds];
+  }
+
+  restore(hash) {
+    return this.transaction(() => {
+      const version = this.history.read(hash);
+      const { id } = version;
+      if (version.deleted) throw new Error("请选择删除前的正文版本");
+      const privateCopy = this.history.object(hash).hidden || this.excluded().includes(id);
+      const current = this.getNote(id);
+      const note = { ...version, modifiedBy: this.state.deviceId, modifiedAt: Date.now(), dirty: false };
+      if (privateCopy) {
+        note.id = randomUUID();
+        note.dirty = true;
+        note.revision = 0;
+        this.state.localOnlyIds.push(note.id);
+      } else {
+        if (current) this.capture(current);
+        const tips = this.history.tips(id);
+        let head = tips.shift();
+        // 显式选择版本时将所有已知分支连入新版本, 不改写任何父对象.
+        do {
+          head = this.history.commit(note, [head, tips.shift()].filter(Boolean));
+        } while (tips.length);
+        note.head = head;
+        note.revision = this.history.object(head).seq;
+      }
+      if (!privateCopy && current) Object.assign(current, note);
+      else this.state.notes.push(note);
+      this.state.windows[note.id] ??= createWindowState({ open: false });
+      retainImages(this.state.unreferencedImages, note.markdown);
+      return note.id;
+    });
+  }
+
+  applyPage(page, capture = true) {
+    return this.transaction(() => {
+      if (capture) this.checkpoint();
+      this.state.anchor = this.history.accept(page, this.state.anchor);
+      // 分页中途不合并临时分叉, 最后一页统一投影. 中断后空页也会完成投影.
+      if (page.more) return [];
+      const conflicts = [];
+      const excluded = new Set(this.excluded());
+      if (!capture) for (const note of this.state.notes) if (note.dirty) excluded.add(note.id);
+      const ids = this.history.db.prepare("SELECT DISTINCT id FROM versions WHERE tip=1").all();
+      for (const { id } of ids) {
+        if (excluded.has(id)) continue;
+        const tips = this.history.mergeTips(id);
+        if (tips.length > 1) conflicts.push(id);
+        const current = this.getNote(id);
+        const head = tips.includes(current?.head) ? current.head : tips.find((h) => !this.history.read(h).deleted);
+        if (current?.head === head) continue;
+        if (!head) {
+          this.state.notes = this.state.notes.filter((n) => n.id !== id);
+          delete this.state.windows[id];
+          continue;
+        }
+        const note = { ...this.history.read(head), head, revision: this.history.object(head).seq, dirty: false };
+        if (current) Object.assign(current, note);
+        else this.state.notes.push(note);
+        this.state.windows[id] ??= createWindowState({ open: false });
+        retainImages(this.state.unreferencedImages, note.markdown);
+      }
+      return conflicts;
+    });
+  }
+
+}
+
+function deletion(id, at, by) {
+  return { id, title: "", color: "", groupName: "", tags: [], archivedAt: null, markdown: "",
+    createdAt: at, modifiedAt: at, modifiedBy: by, deleted: true };
 }
 
 function createEmptyState(platform = process.platform) {
@@ -443,6 +572,8 @@ function createEmptyState(platform = process.platform) {
     version: CURRENT_VERSION,
     deviceId: randomUUID(),
     notes: [],
+    anchor: initialCursor(),
+    privateDeleted: [],
     unreferencedImages: {},
     skippedDownloads: {},
     windows: {},
@@ -489,6 +620,8 @@ function normalizeState(value, platform = process.platform) {
     version: CURRENT_VERSION,
     deviceId,
     notes,
+    anchor: value.anchor ?? initialCursor(),
+    privateDeleted: value.privateDeleted ?? [],
     unreferencedImages: Object.fromEntries(Object.entries(value?.unreferencedImages ?? {}).filter(([name, since]) =>
       IMAGE_FILE.test(name) && Number.isSafeInteger(since) && since > 0 && since <= migratedAt)),
     skippedDownloads: Object.fromEntries(Object.entries(value?.skippedDownloads ?? {}).filter(([name, skip]) =>
@@ -541,6 +674,7 @@ function isCreationTime(value) {
 
 function normalizeContentNote(note, deviceId) {
   return {
+    head: note.head,
     id: typeof note.id === "string" ? note.id : randomUUID(),
     title: typeof note.title === "string" ? note.title : "新便签",
     markdown: typeof note.markdown === "string" ? note.markdown : "",

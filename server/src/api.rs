@@ -35,6 +35,7 @@ pub fn build_router(store: Store, token: &str) -> Router {
         .route("/v1/sync", post(sync))
         .route("/v1/events", get(events))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .route("/v2/sync", post(history).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .merge(images::routes().with_state(store.clone()))
         .route_layer(middleware::from_fn_with_state(
             AuthToken::new(token),
@@ -97,6 +98,10 @@ async fn sync(
             );
             Ok(Json(response.response))
         }
+        Ok(Err(crate::StoreError::HistoryEnabled)) => Err(ApiError {
+            status: StatusCode::UPGRADE_REQUIRED,
+            message: "请升级客户端以使用版本同步".to_owned(),
+        }),
         Ok(Err(cause)) => {
             error!(
                 device_id,
@@ -119,6 +124,17 @@ async fn sync(
             Err(ApiError::timeout())
         }
     }
+}
+
+async fn history(
+    State(state): State<AppState>,
+    Json(request): Json<crate::history::Exchange>,
+) -> Result<Json<crate::history::Page>, StatusCode> {
+    let (page, changed) = state.store.exchange(request).await?;
+    if let Some(revision) = changed {
+        let _ = state.changes.send(revision);
+    }
+    Ok(Json(page))
 }
 
 async fn events(State(state): State<AppState>) -> impl IntoResponse {

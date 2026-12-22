@@ -43,7 +43,8 @@ export function SyncSettingsForm({ status, onStatus, compact = false }: SyncSett
         setToken("");
       }
     } catch (error) {
-      onStatus({ state: "error", message: errorMessage(error, "连接失败") });
+      const current = await window.noteAPI.getSyncStatus();
+      onStatus(current.diverged ? current : { state: "error", message: errorMessage(error, "连接失败") });
     } finally {
       setBusy(false);
     }
@@ -87,6 +88,15 @@ export function SyncSettingsForm({ status, onStatus, compact = false }: SyncSett
         />
       </label>
       <div className={`sync-state is-${status.state}`} aria-live="polite">{status.message}</div>
+      {status.diverged && !compact && (
+        <button type="button" className="sync-secondary-command" disabled={busy || connectionChanged}
+          onClick={() => {
+            setBusy(true);
+            void window.noteAPI.reconnectHistory().then(onStatus)
+              .catch((error) => onStatus({ ...status, message: errorMessage(error, "合并失败") }))
+              .finally(() => setBusy(false));
+          }}>核对服务端并重新合并</button>
+      )}
       {configured && !tokenPersistent && <div className="sync-storage-warning">令牌将在退出时清除</div>}
       <div className="sync-settings-actions">
         {configured && (

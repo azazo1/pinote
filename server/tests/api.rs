@@ -82,6 +82,77 @@ async fn health_and_readiness_are_public_but_sync_requires_authentication() {
 }
 
 #[tokio::test]
+async fn history_bootstrap_and_anchor_survive_replay_and_detect_rollback() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("pinote.db");
+    let app = test_app(&path).await;
+    let legacy = request(vec![change("a", "迁移", "旧正文", 0, 1000)], vec![]);
+    assert_eq!(send_sync(app.clone(), TOKEN, legacy.clone()).await.0, StatusCode::OK);
+    async fn exchange(app: &Router, value: Value) -> (StatusCode, Value) {
+        let req = Request::builder().method("POST").uri("/v2/sync")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("content-type", "application/json").body(Body::from(value.to_string())).unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+    let start = json!({"origin":null, "cursor":0, "chain":"", "objects":[]});
+    let (status, page) = exchange(&app, start.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["cursor"], 1);
+    let root = &page["objects"][0];
+    let mut version: Value = serde_json::from_str(root["body"].as_str().unwrap()).unwrap();
+    assert_eq!(version[3][2], "旧正文");
+    assert_eq!(send_sync(app.clone(), TOKEN, legacy).await.0, StatusCode::UPGRADE_REQUIRED);
+    let mut req = json!({"origin":page["origin"], "cursor":1, "chain":page["chain"], "objects":[]});
+    let object = |value: &Value| {
+        let body = value.to_string();
+        json!({"hash":format!("{:x}", Sha256::digest(body.as_bytes())), "body":body})
+    };
+    version[1] = json!([root["hash"]]);
+    version[3] = json!([0,2,"新"]);
+    let update = object(&version);
+    version[1] = json!(["missing"]);
+    req["objects"] = json!([update, object(&version)]);
+    assert_eq!(exchange(&app, req.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(exchange(&app, start.clone()).await.1, page);
+    req["objects"] = json!([update]);
+    let (_, ack) = exchange(&app, req.clone()).await;
+    assert_eq!(ack["cursor"], 2);
+    assert_eq!(ack["objects"][0]["body"], "");
+    let restarted = test_app(&path).await;
+    assert_eq!(exchange(&restarted, req.clone()).await.1, ack);
+    assert_eq!(exchange(&restarted, start).await.1["objects"][1], update);
+    // 同一实例的游标越界, 或相同游标但历史不同, 都不能接收写入.
+    req["cursor"] = json!(3);
+    assert_eq!(exchange(&restarted, req.clone()).await.0, StatusCode::CONFLICT);
+    req["cursor"] = json!(2);
+    assert_eq!(exchange(&restarted, req).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn history_quota_never_evicts_a_confirmed_image() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("pinote.db");
+    let app = build_router(Store::open_with_image_quota(&file, 13).await.unwrap(), TOKEN);
+    let init = Request::builder().method("POST").uri("/v2/sync")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"origin":null,"cursor":0,"chain":"","objects":[]}).to_string())).unwrap();
+    assert_eq!(app.clone().oneshot(init).await.unwrap().status(), StatusCode::OK);
+    let image = |method: &str, byte: u8| {
+        let data = [b"RIFFxxxxWEBP".as_slice(), &[byte]].concat();
+        Request::builder().method(method).uri(format!("/v1/images/{:x}", Sha256::digest(&data)))
+            .header("authorization", format!("Bearer {TOKEN}")).body(Body::from(data)).unwrap()
+    };
+    assert_eq!(app.clone().oneshot(image("PUT", 1)).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(app.oneshot(image("PUT", 2)).await.unwrap().status(), StatusCode::INSUFFICIENT_STORAGE);
+    let restarted = build_router(Store::open_with_image_quota(&file, 0).await.unwrap(), TOKEN);
+    assert_eq!(restarted.oneshot(image("GET", 1)).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn image_rotation_keeps_upload_order_and_expiration_across_restarts() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("pinote.db");

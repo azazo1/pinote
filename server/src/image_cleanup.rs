@@ -38,7 +38,8 @@ impl Store {
         let _writer = self.writer.lock().await;
         let mut tx = self.pool.begin().await?;
         let now = unix_timestamp_millis();
-        let notes = sqlx::query_scalar::<_, String>("SELECT markdown FROM notes WHERE instr(markdown, 'images/') > 0")
+        let notes = sqlx::query_scalar::<_, String>("SELECT markdown FROM notes WHERE instr(markdown, 'images/') > 0 \
+            UNION ALL SELECT 'images/' || digest || '.webp' FROM history_images")
             .fetch_all(&mut *tx)
             .await?;
         let live = retain_images(&mut tx, notes.iter().map(String::as_str)).await?;
