@@ -930,6 +930,7 @@ button {
   cursor: zoom-in;
 }
 
+/* 保留整块拖动热区, 只在图角画两道细线. */
 .cm-md-image-handle {
   position: absolute;
   bottom: 0;
@@ -947,29 +948,39 @@ button {
 .cm-md-image-handle::after {
   content: "";
   position: absolute;
-  inset: auto 1px 1px auto;
-  width: 10px;
-  height: 10px;
-  background: #176c7a;
-  border: 2px solid white;
-  border-radius: 3px;
+  inset: auto 2px 2px auto;
+  width: min(10px, 100%);
+  height: min(10px, 100%);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' stroke-linecap='round'%3E%3Cpath d='M1.5 8.5l7-7m-3 7 3-3' stroke='white' stroke-width='2.8' stroke-opacity='.85'/%3E%3Cpath d='M1.5 8.5l7-7m-3 7 3-3' stroke='%2330322c' stroke-width='1.4'/%3E%3C/svg%3E") right bottom / contain no-repeat;
 }
 
-.cm-md-image:is(:hover, :focus-within, .is-resizing) .cm-md-image-handle {
+.cm-md-image:is(:hover, :focus-within) .cm-md-image-handle {
+  opacity: 0.72;
+}
+
+.cm-md-image .cm-md-image-handle:is(:hover, :focus-visible),
+.cm-md-image.is-resizing .cm-md-image-handle {
   opacity: 1;
 }
 
 .cm-md-image.is-resizing::before {
   content: attr(data-width);
   position: absolute;
-  right: 18px;
-  bottom: 1px;
-  padding: 0 5px;
-  font: 12px/20px system-ui;
+  right: 15px;
+  bottom: 2px;
+  padding: 0 4px;
+  font: 11px/16px system-ui;
   font-variant-numeric: tabular-nums;
-  background: #176c7a;
+  white-space: nowrap;
+  background: rgb(48 50 44 / 86%);
   color: white;
   border-radius: 3px;
+  pointer-events: none;
+}
+
+.cm-md-image.is-resizing.width-on-right::before {
+  right: auto;
+  left: calc(100% + 4px);
 }
 
 .cm-md-image-status:not([hidden]) {

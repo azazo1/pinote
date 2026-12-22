@@ -166,6 +166,13 @@ export class ImageWidget extends WidgetType {
     }
 
     let drag: { id: number; x: number; width: number; max: number; original: string } | null = null;
+    const showWidth = (width: number) => {
+      root.dataset.width = `${width}px`;
+      // 靠近行首的小图左侧放不下读数, 改放到拖动柄右侧.
+      const space = 56;
+      root.classList.toggle("width-on-right", width < space
+        && root.getBoundingClientRect().right - view.scrollDOM.getBoundingClientRect().left < space);
+    };
     handle.onpointerdown = (event) => {
       if (event.button !== 0 || drag) return;
       event.preventDefault();
@@ -176,19 +183,20 @@ export class ImageWidget extends WidgetType {
         original: root.style.width,
       };
       root.classList.add("is-resizing");
-      root.dataset.width = `${drag.width}px`;
+      showWidth(drag.width);
     };
     handle.onpointermove = (event) => {
       if (!drag || event.pointerId !== drag.id) return;
       const width = Math.round(drag.width + event.clientX - drag.x);
-      root.style.width = `${Math.min(drag.max, Math.max(24, width))}px`;
-      root.dataset.width = root.style.width;
+      const next = Math.min(drag.max, Math.max(24, width));
+      root.style.width = `${next}px`;
+      showWidth(next);
       view.requestMeasure();
     };
     const finish = (restore: boolean) => {
       if (!drag) return;
       if (restore) root.style.width = drag.original;
-      root.classList.remove("is-resizing");
+      root.classList.remove("is-resizing", "width-on-right");
       drag = null;
       view.requestMeasure();
     };
