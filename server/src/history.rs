@@ -13,6 +13,7 @@ use crate::{Store, image_cleanup::references};
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const CHANGED: StatusCode = StatusCode::CONFLICT;
 const PAGE: usize = 128;
+const MAX_BODY: usize = 32 * 1024 * 1024;
 type Tx<'a> = Transaction<'a, Sqlite>;
 
 #[derive(Deserialize)]
@@ -39,19 +40,48 @@ pub struct Page {
     more: bool,
 }
 
-// 固定顺序的元数据, 正文采用首尾复用的 UTF-16 差量. 删除也有自己的作者和时间.
+// 完整数组的首项是标题, 子版本可以改用位掩码和有序变化值.
+// 差量表示存活版本, 删除始终携带完整元数据. 各字段独立校验, 无需回放整个父链.
 #[derive(Serialize, Deserialize)]
-struct Meta(
-    String,
-    String,
-    String,
-    Vec<String>,
-    Option<i64>,
-    i64,
-    i64,
-    String,
-    bool,
-);
+struct Meta(Vec<serde_json::Value>);
+
+impl Meta {
+    fn validate(&self, root: bool) -> Result<bool, StatusCode> {
+        let values = &self.0;
+        let (mask, changed, deleted) = match values.first() {
+            Some(serde_json::Value::String(_)) if values.len() == 9 => {
+                (255, &values[..8], values[8].as_bool().ok_or(INVALID)?)
+            }
+            Some(value) if !root => {
+                let mask = value.as_u64().filter(|n| *n <= 255).ok_or(INVALID)?;
+                (mask, &values[1..], false)
+            }
+            _ => return Err(INVALID),
+        };
+        if mask.count_ones() as usize != changed.len() {
+            return Err(INVALID);
+        }
+        let fields = (0..8).filter(|i| mask & (1 << i) != 0);
+        for (index, value) in fields.zip(changed) {
+            let valid = match index {
+                0 => value.as_str().is_some_and(|title| title.chars().count() <= 200),
+                1 | 2 => value.is_string(),
+                3 => value.as_array().is_some_and(|tags| {
+                    tags.len() <= 16 && tags.iter().all(serde_json::Value::is_string)
+                }),
+                4 if value.is_null() => true,
+                4..=6 => matches!(value.as_u64(), Some(1..=9_007_199_254_740_991)),
+                7 => value.as_str().is_some_and(|device| !device.is_empty()),
+                _ => false,
+            };
+            if !valid {
+                return Err(INVALID);
+            }
+        }
+        Ok(deleted)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Version(
     String,
@@ -76,14 +106,10 @@ async fn append(tx: &mut Tx<'_>, obj: Object, chain: &mut String) -> Result<bool
     }
     let Version(id, parents, meta, (left, right, text), images) =
         serde_json::from_str(&obj.body).map_err(|_| INVALID)?;
+    let deleted = meta.validate(parents.is_empty())?;
     if id.is_empty()
         || id.len() > 128
         || parents.len() > 2
-        || meta.0.chars().count() > 200
-        || meta.3.len() > 16
-        || meta.5 <= 0
-        || meta.6 <= 0
-        || meta.7.is_empty()
         || images
             .iter()
             .any(|d| d.len() != 64 || !d.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -114,19 +140,25 @@ async fn append(tx: &mut Tx<'_>, obj: Object, chain: &mut String) -> Result<bool
     }
     let kept = left.checked_add(right).ok_or(INVALID)?;
     let units = kept.saturating_add(text.encode_utf16().count());
-    if kept > base || units > 2_000_000 || (meta.8 && units > 0) {
+    if kept > base || units > 2_000_000 || (deleted && units > 0) {
         return Err(INVALID);
     }
     *chain = digest(&format!("{chain}{}", obj.hash));
-    sqlx::query("INSERT INTO history(hash,chain,note_id,units,body) VALUES(?,?,?,?,?)")
+    // SQLite 使用 TEXT 保存原文, BLOB 保存 Zstd 帧. 摘要, 锚点与 HTTP 始终使用原始 JSON.
+    let insert = sqlx::query("INSERT INTO history(hash,chain,note_id,units,body) VALUES(?,?,?,?,?)")
         .bind(obj.hash)
         .bind(&*chain)
         .bind(&id)
-        .bind(units as i64)
-        .bind(obj.body)
-        .execute(&mut **tx)
-        .await
-        .map_err(failure)?;
+        .bind(units as i64);
+    let insert = if obj.body.len() >= 4096
+        && let Ok(packed) = zstd::bulk::compress(obj.body.as_bytes(), 3)
+        && packed.len() < obj.body.len()
+    {
+        insert.bind(packed)
+    } else {
+        insert.bind(obj.body)
+    };
+    insert.execute(&mut **tx).await.map_err(failure)?;
     if !images.is_empty() {
         sqlx::query("INSERT OR IGNORE INTO history_images SELECT value, ? FROM json_each(?)")
             .bind(id)
@@ -155,17 +187,10 @@ async fn bootstrap(tx: &mut Tx<'_>) -> Result<String, StatusCode> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let meta = Meta(
-            title,
-            color,
-            group,
-            serde_json::from_str(&tags).map_err(failure)?,
-            archive,
-            created,
-            modified,
-            author,
-            false,
-        );
+        let meta = Meta(vec![
+            title.into(), color.into(), group.into(), serde_json::from_str(&tags).map_err(failure)?,
+            archive.into(), created.into(), modified.into(), author.into(), false.into(),
+        ]);
         add_root(
             tx,
             Version(id, vec![], meta, (0, 0, text), images),
@@ -180,17 +205,10 @@ async fn bootstrap(tx: &mut Tx<'_>) -> Result<String, StatusCode> {
     .await
     .map_err(failure)?;
     for (id, at, by) in deleted {
-        let meta = Meta(
-            String::new(),
-            String::new(),
-            String::new(),
-            vec![],
-            None,
-            at,
-            at,
-            by,
-            true,
-        );
+        let meta = Meta(vec![
+            "".into(), "".into(), "".into(), serde_json::json!([]), serde_json::Value::Null,
+            at.into(), at.into(), by.into(), true.into(),
+        ]);
         add_root(
             tx,
             Version(id, vec![], meta, (0, 0, String::new()), vec![]),
@@ -276,8 +294,8 @@ impl Store {
         };
         let mut bytes = 0;
         while page.cursor < last && page.objects.len() < PAGE && bytes < 256 * 1024 {
-            let (hash, body, chain) = sqlx::query_as::<_, (String, String, String)>(
-                "SELECT hash, body, chain FROM history WHERE seq=?",
+            let (hash, body, compressed, chain) = sqlx::query_as::<_, (String, Vec<u8>, bool, String)>(
+                "SELECT hash, CAST(body AS BLOB), typeof(body)='blob', chain FROM history WHERE seq=?",
             )
             .bind(page.cursor + 1)
             .fetch_one(&mut *tx)
@@ -287,6 +305,15 @@ impl Store {
             let body = if submitted.contains(&hash) {
                 String::new()
             } else {
+                let raw = if compressed {
+                    zstd::bulk::decompress(&body, MAX_BODY).map_err(failure)?
+                } else {
+                    body
+                };
+                let body = String::from_utf8(raw).map_err(failure)?;
+                if digest(&body) != hash {
+                    return Err(failure("历史对象摘要不匹配"));
+                }
                 body
             };
             bytes += body.len();

@@ -1,10 +1,12 @@
 import { mkdtempSync, writeFileSync, readFileSync, statSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { NoteStore } from "../note-store.mjs";
 import { History, initialCursor } from "./history.mjs";
 import { digest, encode, decode } from "./versions.mjs";
+import { pack, unpack } from "./record.mjs";
 
 vi.mock("electron-log/main.js", () => ({ default: { info: vi.fn(), error: vi.fn() } }));
 const directory = () => mkdtempSync(path.join(tmpdir(), "pinote-history-"));
@@ -15,8 +17,65 @@ it("穷举短文本差量, 包含代理对, 换行和控制字符", () => {
   const alphabet = ["", "甲", "😀", "😁", "\n", "\u0000"];
   const words = alphabet.flatMap((a) => alphabet.map((b) => a + b));
   for (const base of words) for (const markdown of words) {
-    expect(decode(encode({ ...root, markdown }, [], base), base).markdown).toBe(markdown);
+    const parent = { ...root, markdown: base };
+    expect(decode(encode({ ...root, markdown }, [encode(parent, []).hash], parent), parent).markdown).toBe(markdown);
   }
+});
+
+it("元数据按字段继承, 可显式清空, 正文完整替换后仍使用元数据基线", () => {
+  const parent = { ...root, tags: ["待办", "😀"], archivedAt: 42, groupName: "工作" };
+  const first = encode(parent, []);
+  const next = { ...parent, title: "", groupName: "", tags: [], archivedAt: null, modifiedAt: 51, markdown: "😀\r\nA\n" };
+  const obj = encode(next, [first.hash], parent);
+  const wire = JSON.parse(obj.body);
+  expect(wire[2]).toEqual([93, "", "", [], null, 51]);
+  expect(decode(obj, parent)).toMatchObject(next);
+  expect(() => decode(obj)).toThrow();
+  for (const bad of [[256], [64], [0, "多余"], [16, false], [8, null], [64, 2 ** 53]]) {
+    wire[2] = bad;
+    const body = JSON.stringify(wire);
+    expect(() => decode({ hash: digest(body), body }, parent)).toThrow();
+  }
+  const h = new History(":memory:");
+  h.insert(first, true);
+  h.insert(obj, true);
+  h.cache.clear();
+  expect(h.read(obj.hash)).toMatchObject(next);
+  expect(h.list(0).entries[0]).toMatchObject({ title: "", modifiedAt: 51 });
+  h.db.close();
+});
+
+it("小差量原样存储, 较大记录按大小选择压缩, 三种格式均逐字节还原 JSON", () => {
+  for (const [length, codec] of [[1, 0], [60, 4], [1000, 8]]) {
+    const parent = encode(root, []);
+    const encoded = encode({ ...root, markdown: "😀中\r\n".repeat(length) }, [parent.hash], root);
+    const packed = pack(encoded.body);
+    expect(packed[0] & 12).toBe(codec);
+    const row = { id: root.id, hash: encoded.hash, body: packed, depth: 1 };
+    expect(unpack(row)).toBe(encoded.body);
+    packed[1] ^= 1;
+    expect(() => unpack(row)).toThrow();
+  }
+  const body = JSON.stringify(JSON.parse(encode(root, []).body), null, 2);
+  expect(unpack({ id: root.id, hash: digest(body), body: pack(body), depth: 0 })).toBe(body);
+});
+
+it("跨过两个读取快照时直接回到根, 快照损坏则回放原始对象", () => {
+  const h = new History(":memory:");
+  let head = h.commit(root, []);
+  for (let i = 1; i <= 129; i++) {
+    head = h.commit({ ...root, title: `版本 ${i}`, markdown: root.markdown + i, modifiedAt: 2 + i }, [head]);
+  }
+  const expected = { title: "版本 129", markdown: root.markdown + 129, modifiedAt: 131 };
+  h.cache.clear();
+  const calls = vi.spyOn(h, "object");
+  expect(h.read(head)).toMatchObject(expected);
+  expect(calls.mock.calls.length).toBeLessThanOrEqual(3);
+  h.db.exec("UPDATE versions SET snapshot=zeroblob(40) WHERE snapshot IS NOT NULL");
+  h.cache.clear();
+  expect(h.read(head)).toMatchObject(expected);
+  expect(calls.mock.calls.length).toBeGreaterThan(129);
+  h.db.close();
 });
 
 it("遍历两端修改, 删除和重放的所有交错, 每步都可读回全部原始版本", () => {
@@ -24,7 +83,7 @@ it("遍历两端修改, 删除和重放的所有交错, 每步都可读回全部
   const edits = ["左\n中间\n结尾", "开头\n中间\n右", "改\n中间\n结尾", null];
   for (const a of edits) for (const b of edits) {
     const objects = [a, b].map((text, i) => encode({ ...root, modifiedBy: String(i), markdown: text ?? "",
-      deleted: text === null }, [first.hash], root.markdown));
+      deleted: text === null }, [first.hash], root));
     const results = new Set<string>();
     for (const sequence of ["0011", "0101", "0110", "1001", "1010", "1100"]) {
       const h = new History(":memory:");
@@ -142,7 +201,9 @@ it("旧库待发记录不参与合并, 分叉, 恢复和删除都冻结前一版
   old.updateContent(id, { markdown: "旧库" });
   old.transaction(() => old.checkpoint());
   const legacy = old.getNote(id).head;
-  old.history.db.exec("DROP TABLE editable; PRAGMA user_version=1");
+  old.history.db.prepare("UPDATE versions SET body=?").run(deflateRawSync(old.history.object(legacy).body));
+  old.history.db.exec(`DROP TABLE editable; ALTER TABLE versions DROP COLUMN depth;
+    ALTER TABLE versions DROP COLUMN basis; ALTER TABLE versions DROP COLUMN snapshot; PRAGMA user_version=1`);
   old.history.db.close();
   const store = new NoteStore(dir);
   await store.load();
@@ -153,7 +214,7 @@ it("旧库待发记录不参与合并, 分叉, 恢复和删除都冻结前一版
   };
   const local = edit("本机");
   expect(store.history.object(local).parents).toEqual([legacy]);
-  const remote = encode({ ...root, id, markdown: "远程" }, [legacy], "旧库");
+  const remote = encode({ ...root, id, markdown: "远程" }, [legacy], store.history.read(legacy));
   store.updateContent(id, { markdown: "本机编辑中" });
   store.applyPage({ origin: "test", cursor: 1, chain: digest(remote.hash), objects: [remote], more: false });
   const branch = store.getNote(id).head;

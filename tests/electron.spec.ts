@@ -1302,10 +1302,11 @@ test("主窗口和便签窗口关键流程", async () => {
 });
 
 test("版本历史可预览并恢复已删除便签", async () => {
-  const app = await launchTestApp({ args: ["."], cwd: path.resolve("."),
-    env: { ...process.env, PINOTE_USER_DATA: path.join(tmpdir(), `pinote-versions-${Date.now()}`) } });
+  const folder = path.join(tmpdir(), `pinote-versions-${Date.now()}`);
+  const launch = () => launchTestApp({ args: ["."], cwd: path.resolve("."), env: { ...process.env, PINOTE_USER_DATA: folder } });
+  let app = await launch();
   try {
-    const main = await app.firstWindow();
+    let main = await app.firstWindow();
     await main.waitForURL(/view=main/);
     await app.evaluate(({ dialog }) => {
       Object.defineProperty(dialog, "showMessageBox", { configurable: true, value: async () => ({ response: 1 }) });
@@ -1316,14 +1317,22 @@ test("版本历史可预览并恢复已删除便签", async () => {
     await note.locator(".title-input").fill("历史恢复");
     const id = new URL(note.url()).searchParams.get("noteId")!;
     await expect.poll(() => main.evaluate(async () => (await window.noteAPI.listNotes()).length)).toBe(1);
+    const markdown = "历史正文😀\r\n第二行\n".repeat(512);
+    await main.evaluate(({ id, markdown }) => window.noteAPI.updateNote(id, { markdown }), { id, markdown });
     await main.evaluate((id) => window.noteAPI.deleteNote(id), id);
     expect(await main.evaluate(() => window.noteAPI.listNotes())).toHaveLength(0);
+    // 重启后从打包运行时的压缩记录恢复, 不能依赖主进程缓存.
+    await app.close();
+    app = await launch();
+    main = await app.firstWindow();
+    await main.waitForURL(/view=main/);
     await main.locator(".main-icon-button.sync-idle").click();
     await main.locator(".version-history .settings-heading-with-action button").click();
     await main.locator(".version-entry > button:enabled").click();
     await expect(main.locator(".version-preview")).toBeVisible();
     await main.locator(".version-preview button").click();
     await expect.poll(() => main.evaluate(() => window.noteAPI.listNotes())).toMatchObject([{ id, title: "历史恢复" }]);
+    expect(await main.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id)).toBe(markdown);
   } finally {
     await app.close();
   }

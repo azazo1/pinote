@@ -93,7 +93,7 @@ it.runIf(process.env.PINOTE_TEST_SERVER)("双端并发, 断线重试, 空库恢�
     const id = a.store.createNote().id;
     const image = Buffer.from("RIFFxxxxWEBPtest");
     const name = await a.images.put(image);
-    const base = `![](images/${name})\n原文\n结尾`;
+    const base = `![](images/${name})\n原文\n${"跨系统😀\r\n".repeat(900)}结尾`;
     a.store.updateContent(id, { markdown: base });
     const secret = a.store.createNote().id;
     a.store.setLocalOnly(secret, true);

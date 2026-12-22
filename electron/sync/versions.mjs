@@ -4,6 +4,9 @@ import { referencedImages } from "../images/cleanup.mjs";
 export const digest = (text) => createHash("sha256").update(text).digest("hex");
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const fields = ["title", "color", "groupName", "tags", "archivedAt", "createdAt", "modifiedAt", "modifiedBy", "deleted"];
+// 根和删除版本用完整数组. 普通子版本首项为位掩码, 其余值按字段顺序排列.
+// 未置位表示继承, 与显式写入 null, 空字符串或空标签不同. 差量版本始终为存活状态.
+const editable = fields.slice(0, -1);
 const attachments = (text) => [...new Set([...referencedImages(text)].map((name) => name.slice(0, 64)))].sort();
 
 // 仅保存发生变化的中间部分. 不拆分代理对, 保证 Rust 能无损解析 JSON.
@@ -18,23 +21,60 @@ export function delta(base, text) {
   return [left, right, text.slice(left, text.length - right)];
 }
 
-export function encode(note, parents, base = "") {
-  const meta = fields.map((key) => key === "deleted" ? Boolean(note.deleted) : note[key]);
-  const body = JSON.stringify([note.id, parents, meta, delta(base, note.markdown), attachments(note.markdown)]);
+function metadata(note, base) {
+  if (!base || note.deleted || base.deleted) {
+    return fields.map((key) => key === "deleted" ? Boolean(note.deleted) : note[key]);
+  }
+  const patch = [0];
+  for (const [i, key] of editable.entries()) {
+    if (equal(note[key], base[key])) continue;
+    patch[0] |= 1 << i;
+    patch.push(note[key]);
+  }
+  return patch;
+}
+
+function expand(meta, base) {
+  if (!Array.isArray(meta)) throw new Error("缺少版本元数据");
+  if (typeof meta[0] === "string" && meta.length === fields.length) {
+    return Object.fromEntries(fields.map((key, i) => [key, meta[i]]));
+  }
+  const mask = meta[0];
+  if (!base || !Number.isInteger(mask) || mask < 0 || mask >= 1 << editable.length) {
+    throw new Error("版本元数据差量无效");
+  }
+  const note = { deleted: false };
+  let index = 1;
+  for (const [i, key] of editable.entries()) note[key] = mask & (1 << i) ? meta[index++] : base[key];
+  if (index !== meta.length) throw new Error("版本元数据长度错误");
+  return note;
+}
+
+export function independent(body) {
+  const [, , meta, [left, right]] = JSON.parse(body);
+  return !left && !right && typeof meta[0] === "string";
+}
+
+export function encode(note, parents, base) {
+  if (parents.length && base?.id !== note.id) throw new Error("缺少元数据基线");
+  const body = JSON.stringify([note.id, parents, metadata(note, base), delta(base?.markdown ?? "", note.markdown), attachments(note.markdown)]);
   return { hash: digest(body), body };
 }
 
-export function decode({ hash, body }, base = "") {
+export function decode({ hash, body }, base) {
   const [id, parents, meta, [left, right, middle], images] = JSON.parse(body);
-  const note = Object.fromEntries(fields.map((key, i) => [key, meta[i]]));
-  const markdown = base.slice(0, left) + middle + base.slice(base.length - right);
+  if (base && (!parents.length || base.id !== id)) throw new Error("版本基线不匹配");
+  const note = expand(meta, base);
+  const text = base?.markdown ?? "";
+  const markdown = text.slice(0, left) + middle + text.slice(text.length - right);
   if (digest(body) !== hash || typeof id !== "string" || !id || id.length > 128 || Object.hasOwn(Object.prototype, id)
       || !Array.isArray(parents) || parents.length > 2 || parents.some((p) => !/^[a-f0-9]{64}$/.test(p))
-      || !Array.isArray(meta) || meta.length !== fields.length || typeof note.deleted !== "boolean"
+      || typeof note.deleted !== "boolean" || !note.modifiedBy
       || !Array.isArray(note.tags) || note.tags.length > 16 || note.tags.some((t) => typeof t !== "string")
-      || [note.title, note.color, note.groupName, note.modifiedBy, middle].some((v) => typeof v !== "string")
+      || [note.title, note.color, note.groupName, note.modifiedBy, middle, ...note.tags].some((v) => typeof v !== "string" || !v.isWellFormed())
+      || [...note.title].length > 200
       || [note.createdAt, note.modifiedAt, note.archivedAt ?? 1].some((v) => !Number.isSafeInteger(v) || v < 1)
-      || ![left, right].every((v) => Number.isSafeInteger(v) && v >= 0) || left + right > base.length
+      || ![left, right].every((v) => Number.isSafeInteger(v) && v >= 0) || left + right > text.length
       || markdown.length > 2_000_000 || !markdown.isWellFormed() || (note.deleted && markdown) || !equal(attachments(markdown), images)) {
     throw new Error("便签版本校验失败");
   }

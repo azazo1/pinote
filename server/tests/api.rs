@@ -111,6 +111,12 @@ async fn history_bootstrap_and_anchor_survive_replay_and_detect_rollback() {
         json!({"hash":format!("{:x}", Sha256::digest(body.as_bytes())), "body":body})
     };
     version[1] = json!([root["hash"]]);
+    for invalid in [json!([256]), json!([64]), json!([0,0]), json!([8,null]), json!([16,false]), json!([64,9007199254740992_i64])] {
+        version[2] = invalid;
+        req["objects"] = json!([object(&version)]);
+        assert_eq!(exchange(&app, req.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    version[2] = json!([93,"","",[],null,1050]);
     version[3] = json!([0,2,"新"]);
     let update = object(&version);
     version[1] = json!(["missing"]);
@@ -129,6 +135,38 @@ async fn history_bootstrap_and_anchor_survive_replay_and_detect_rollback() {
     assert_eq!(exchange(&restarted, req.clone()).await.0, StatusCode::CONFLICT);
     req["cursor"] = json!(2);
     assert_eq!(exchange(&restarted, req).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn large_versions_use_zstd_only_on_disk_and_reopen_as_json() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("pinote.db");
+    let app = test_app(&file).await;
+    let text = "便签😀\r\n".repeat(2048);
+    let legacy = request(vec![change("a", "长文本", &text, 0, 1000), change("b", "短文本", "abc", 0, 1001)], vec![]);
+    assert_eq!(send_sync(app.clone(), TOKEN, legacy).await.0, StatusCode::OK);
+    let pull = |app: Router| async move {
+        let req = Request::builder().method("POST").uri("/v2/sync")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"origin":null,"cursor":0,"chain":"","objects":[]}).to_string())).unwrap();
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/json");
+        assert!(!response.headers().contains_key("content-encoding"));
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let expected = pull(app).await;
+    let db = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&file).read_only(true)).await.unwrap();
+    let rows = sqlx::query_as::<_, (String, Vec<u8>)>("SELECT typeof(body), CAST(body AS BLOB) FROM history ORDER BY note_id")
+        .fetch_all(&db).await.unwrap();
+    assert_eq!(rows[0].0, "blob");
+    assert!(rows[0].1.len() < text.len());
+    assert_eq!(rows[1].0, "text");
+    let body = zstd::bulk::decompress(&rows[0].1, 1024 * 1024).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()[3][2], text);
+    assert_eq!(pull(test_app(&file).await).await, expected);
 }
 
 #[tokio::test]

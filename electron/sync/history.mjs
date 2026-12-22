@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { decode, digest, encode, merge } from "./versions.mjs";
+import { pack, unpack, restoreSnapshot, snapshot } from "./record.mjs";
+import { decode, digest, encode, independent, merge } from "./versions.mjs";
 import { migrateHistory } from "./history-migrations.mjs";
 
 export const initialCursor = () => ({ origin: null, cursor: 0, chain: "" });
@@ -40,11 +40,11 @@ export class History {
   objects(limit, excluded) {
     const result = [];
     let bytes = 0;
-    for (const { hash, id, body } of this.db.prepare(`SELECT hash,id,body FROM versions
+    for (const row of this.db.prepare(`SELECT hash,id,body,depth FROM versions
         WHERE sent=0 AND hidden=0 ORDER BY seq`).iterate()) {
-      if (excluded.includes(id)) continue;
-      const text = inflateRawSync(body).toString();
-      result.push({ hash, body: text });
+      if (excluded.includes(row.id)) continue;
+      const text = unpack(row);
+      result.push({ hash: row.hash, body: text });
       bytes += Buffer.byteLength(text);
       if (result.length >= limit || bytes >= 256 * 1024) break;
     }
@@ -70,25 +70,39 @@ export class History {
   }
 
   object(hash) {
-    const row = this.db.prepare("SELECT seq,body,id,hidden,sent FROM versions WHERE hash=?").get(hash);
+    const row = this.db.prepare("SELECT seq,body,id,hidden,sent,depth,basis,hash FROM versions WHERE hash=?").get(hash);
     if (!row) throw new Error("缺少历史版本");
-    const body = inflateRawSync(row.body).toString();
-    if (digest(body) !== hash) throw new Error("版本摘要不匹配");
+    const body = unpack(row);
     return { ...row, body, hash, parents: JSON.parse(body)[1] };
   }
 
+  // 只引用可独立解码的同分支祖先. 每 64 层保存相对该祖先的捷径, 不复制未改动的大段正文.
+  basis(seq) {
+    if (seq == null) return;
+    const { hash } = this.db.prepare("SELECT hash FROM versions WHERE seq=?").get(seq);
+    return this.object(hash);
+  }
+
   read(hash) {
-    // 迭代回放, 不依赖调用栈深度. 完整替换的版本不必再追溯祖先.
+    // 正文完整替换时元数据仍可能依赖父版本.
     const path = [];
     const key = hash;
+    let note;
     while (hash && !this.cache.has(hash)) {
       const obj = this.object(hash);
+      if (obj.depth === 0 && obj.parents.length) {
+        const data = this.db.prepare("SELECT snapshot FROM versions WHERE hash=?").get(hash).snapshot;
+        if (data && (note = restoreSnapshot(hash, data, this.basis(obj.basis)))) break;
+      }
       path.push(obj);
-      const [left, right] = JSON.parse(obj.body)[3];
-      hash = left || right ? obj.parents[0] : null;
+      hash = independent(obj.body) ? null : obj.parents[0];
     }
-    let note = this.cache.get(hash);
-    while (path.length) note = decode(path.pop(), note?.markdown);
+    note ??= this.cache.get(hash);
+    while (path.length) {
+      const obj = path.pop();
+      note = decode(obj, note);
+      this.remember(obj.hash, note);
+    }
     this.remember(key, note);
     return { ...note, tags: [...note.tags] };
   }
@@ -119,14 +133,21 @@ export class History {
     const [id, parents, , , images] = JSON.parse(body);
     // 同一便签出现任何新版本时, 旧检查点可能成为祖先或分支, 不再可替换.
     this.seal(id);
+    let depth = 0;
+    let basis = null;
     for (const parent of parents) {
       const previous = this.object(parent);
       if (previous.id !== id || previous.hidden) throw new Error("父版本不匹配");
+      if (parent === parents[0] && !independent(body)) {
+        depth = (previous.depth ?? 63) + 1;
+        basis = independent(previous.body) ? previous.seq : previous.basis;
+      }
       this.db.prepare("UPDATE versions SET tip=0 WHERE hash=?").run(parent);
     }
-    const note = decode(obj, parents.length ? this.read(parents[0]).markdown : "");
-    this.db.prepare("INSERT INTO versions(hash,id,body,tip,sent,hidden) VALUES(?,?,?,?,?,?)")
-      .run(hash, id, deflateRawSync(body), Number(!hidden), Number(sent), Number(hidden));
+    const note = decode(obj, parents.length ? this.read(parents[0]) : undefined);
+    const seek = depth >= 64 ? snapshot(hash, note, this.basis(basis)) : null;
+    this.db.prepare("INSERT INTO versions(hash,id,body,tip,sent,hidden,depth,basis,snapshot) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(hash, id, pack(body), Number(!hidden), Number(sent), Number(hidden), seek ? 0 : depth, basis, seek);
     this.remember(hash, note);
     const introduced = [];
     for (const image of images) {
@@ -157,7 +178,7 @@ export class History {
     const replace = candidate && now >= candidate.started && now - candidate.started < SESSION_MS
       && previous.modifiedBy === deviceId && previous.archivedAt === note.archivedAt;
     const base = replace ? this.object(head).parents : parents;
-    const obj = encode(note, base, base.length ? this.read(base[0]).markdown : "");
+    const obj = encode(note, base, base.length ? this.read(base[0]) : undefined);
     if (obj.hash === head) return head;
     if (replace) {
       // 只移除该叶子首次引入的引用. 祖先和其他便签的图片保护保持不变.
@@ -180,7 +201,7 @@ export class History {
   }
 
   commit(note, parents, hidden = false) {
-    const obj = encode(note, parents, parents.length ? this.read(parents[0]).markdown : "");
+    const obj = encode(note, parents, parents.length ? this.read(parents[0]) : undefined);
     this.insert(obj, false, hidden);
     return obj.hash;
   }
@@ -233,11 +254,12 @@ export class History {
     const rows = this.db.prepare(`SELECT hash, tip, hidden, id, seq FROM versions
       ORDER BY seq DESC LIMIT 40 OFFSET ?`).all(offset);
     const entries = rows.map(({ hash, tip, hidden, id, seq }) => {
-      const [, , [title, , , , , , modifiedAt, , deleted]] = JSON.parse(this.object(hash).body);
+      const { title, modifiedAt, deleted } = this.read(hash);
       return { hash, id, seq, title, modifiedAt, deleted, hidden: Boolean(hidden),
         conflict: Boolean(tip && this.tips(id).length > 1) };
     });
-    const { count, bytes } = this.db.prepare(`SELECT count(*) AS count, COALESCE(sum(length(body)),0) AS bytes FROM versions`).get();
+    const { count, bytes } = this.db.prepare(`SELECT count(*) AS count,
+      COALESCE(sum(length(body) + COALESCE(length(snapshot),0)),0) AS bytes FROM versions`).get();
     return { count, bytes, entries };
   }
 

@@ -1,10 +1,12 @@
 // 旧库中的 sent=0 可能只是丢了确认. 只允许新建的本机检查点进入可合并集合.
 export function migrateHistory(db) {
   const version = db.prepare("PRAGMA user_version").get().user_version;
-  if (version > 2) throw new Error("请使用新版客户端打开便签历史");
+  if (version > 3) throw new Error("请使用新版客户端打开便签历史");
   db.exec("PRAGMA synchronous=FULL");
-  if (version === 2) return;
-  db.exec(`BEGIN IMMEDIATE;
+  if (version === 3) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (version < 2) db.exec(`
     CREATE TABLE IF NOT EXISTS working (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS versions (
       seq INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL,
@@ -17,7 +19,14 @@ export function migrateHistory(db) {
     CREATE TABLE editable (
       id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE REFERENCES versions(hash),
       started INTEGER NOT NULL, new_images TEXT NOT NULL
-    ) WITHOUT ROWID;
-    PRAGMA user_version=2;
-    COMMIT;`);
+    ) WITHOUT ROWID;`);
+    db.exec(`ALTER TABLE versions ADD COLUMN depth INTEGER;
+      ALTER TABLE versions ADD COLUMN basis INTEGER;
+      ALTER TABLE versions ADD COLUMN snapshot BLOB;
+      PRAGMA user_version=3;
+      COMMIT;`);
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
