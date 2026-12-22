@@ -1,9 +1,10 @@
 import { isolateHistory } from "@codemirror/commands";
-import { EditorView, WidgetType } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { imageError } from "./insert";
 import { editImageMarkdown, type ImageReference } from "./markdown";
 
 const caretSpace = 2;
+const prefixLength = "!".length;
 type ImageElement = HTMLElement & { imageRef: ImageReference };
 
 function applyReference(root: ImageElement, ref: ImageReference) {
@@ -14,6 +15,18 @@ function applyReference(root: ImageElement, ref: ImageReference) {
 export class ImageWidget extends WidgetType {
   constructor(readonly ref: ImageReference) {
     super();
+  }
+
+  ranges() {
+    const { from, to } = this.ref;
+    const preview = Decoration.replace({ widget: this });
+    // CodeMirror 在插入点重建紧随其后的替换节点. 单独隐藏 !, 让图片避开重绘边界.
+    // 光标移动和删除仍将完整的 Markdown 引用视为一个整体.
+    return {
+      prefix: Decoration.replace({}).range(from, from + prefixLength),
+      image: preview.range(from + prefixLength, to),
+      atomic: preview.range(from, to),
+    };
   }
 
   eq(other: ImageWidget) {
@@ -59,12 +72,13 @@ export class ImageWidget extends WidgetType {
     root.append(image, handle, status);
 
     const length = () => root.imageRef.to - root.imageRef.from;
+    const position = () => view.posAtDOM(root) - prefixLength;
     const action = async (menu = false) => {
       try {
         const doc = view.state.doc;
         const result = await window.noteAPI.imageAction(source, menu);
         if (!menu || !result || !root.isConnected) return;
-        const from = view.posAtDOM(root);
+        const from = position();
         if (result === "delete") {
           // 菜单打开期间正文可能被同步替换, 不要误删复用同一节点的另一处引用.
           if (view.state.doc !== doc) return;
@@ -93,7 +107,7 @@ export class ImageWidget extends WidgetType {
       if (event.detail !== 1 || event.target === handle) return;
       const bounds = root.getBoundingClientRect();
       const after = event.clientX >= bounds.left + bounds.width / 2;
-      const start = view.posAtDOM(root);
+      const start = position();
       const anchor = after ? start + length() : start;
       view.dispatch({ selection: { anchor }, scrollIntoView: true });
       view.focus();
@@ -181,7 +195,7 @@ export class ImageWidget extends WidgetType {
       const width = root.offsetWidth;
       finish(clicked);
       if (clicked) return;
-      const from = view.posAtDOM(root) + 2;
+      const from = position() + 2;
       const { label } = root.imageRef;
       const insert = description ? `${description}|${width}` : String(width);
       if (insert === label) return;

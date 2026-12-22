@@ -409,6 +409,18 @@ test("图片两侧和相邻图片之间可见光标并能插入文字", async ()
     await expect.poll(() => editor.evaluate((el) => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBe(0);
 
     const ref = `![72](images/${name})`;
+    // 在图片前连续输入和退格, 后面的图片都不应重建并回到加载占位状态.
+    await editor.fill(ref.repeat(4));
+    await expect(images).toHaveCount(4);
+    await images.first().click({ position: { x: 5, y: 5 } });
+    const loaded = await images.elementHandles();
+    await editor.pressSequentially("abc");
+    await editor.press("Backspace");
+    const id = new URL(page.url()).searchParams.get("noteId")!;
+    await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
+      .toBe(`ab${ref.repeat(4)}`);
+    for (const image of loaded) expect(await image.evaluate((node) => node.isConnected)).toBe(true);
+
     await editor.fill(ref + ref);
     await images.last().click({ position: { x: 60, y: 5 } });
     await checkCaret(1, "right");
@@ -420,7 +432,6 @@ test("图片两侧和相邻图片之间可见光标并能插入文字", async ()
     await editor.press("ArrowRight");
     await expect.poll(async () => (await cursor.boundingBox())?.x).toBe(between);
     await page.keyboard.insertText("中");
-    const id = new URL(page.url()).searchParams.get("noteId")!;
     await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
       .toBe(`${ref}中${ref}`);
 

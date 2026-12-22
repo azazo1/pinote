@@ -121,9 +121,9 @@ function buildPreviewDecorations(view: EditorView, highlightedTags: readonly str
     const images = imageLines.get(lineNumber) ?? [];
     for (const image of images) {
       if (editing?.from === image.from && editing.to === image.to) continue;
-      const range = Decoration.replace({ widget: new ImageWidget(image) }).range(image.from, image.to);
-      ranges.push(range);
-      atomicRanges.push(range);
+      const preview = new ImageWidget(image).ranges();
+      ranges.push(preview.prefix, preview.image);
+      atomicRanges.push(preview.atomic);
     }
     for (const decoration of preview.decorations) {
       if (images.some((image) => decoration.from < image.to && decoration.to > image.from)) continue;
