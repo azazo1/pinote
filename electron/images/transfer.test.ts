@@ -64,6 +64,23 @@ it("长时间后重新引用已清理的图片会重新检查并上传", async (
   }
 });
 
+it("手动恢复校验通过后才解除本机强删标记", async () => {
+  const receiver = await client();
+  const data = Buffer.from("RIFFxxxxWEBPtest");
+  const name = await receiver.images.put(data);
+  await receiver.images.removeUnused(name);
+  receiver.images.skipped[name] = true;
+  const request = vi.fn().mockResolvedValueOnce(new Response("RIFFxxxxWEBPwrong"))
+    .mockResolvedValueOnce(new Response(data));
+  vi.stubGlobal("fetch", request);
+  await expect(receiver.restore(connection, name)).rejects.toThrow();
+  expect(receiver.images.skipped[name]).toBe(true);
+  expect(await receiver.images.has(name)).toBe(false);
+  await receiver.restore(connection, name);
+  expect(receiver.images.skipped[name]).toBeUndefined();
+  expect(await receiver.images.read(name)).toEqual(data);
+});
+
 it("下载校验失败不污染缓存, 下一次可以重试", async () => {
   const receiver = await client();
   const name = `${"a".repeat(64)}.webp`;

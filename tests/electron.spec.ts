@@ -370,6 +370,61 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
   }
 });
 
+test("图片管理按内容合并, 清理跳过引用, 强删保留正文并立即更新占位", async () => {
+  const userData = path.join(tmpdir(), `pinote-library-${Date.now()}`);
+  const app = await launchTestApp({ args: ["."], cwd: path.resolve("."), env: { ...process.env, PINOTE_USER_DATA: userData } });
+  try {
+    const main = await app.firstWindow();
+    const created = app.waitForEvent("window");
+    await main.locator(".main-create-button").click();
+    const note = await created;
+    await note.locator(".title-input").fill("fixture-271");
+    await note.locator(".title-input").press("Enter");
+    const [name] = await note.evaluate(async () => Promise.all(["red", "green", "blue"].map(async (color) => {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 300, 150);
+      const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+      return window.noteAPI.importImage(new Uint8Array(await png.arrayBuffer()));
+    })));
+    const markdown = `![72](images/${name})`.repeat(2);
+    await note.locator(".cm-content").fill(markdown);
+    await expect(note.locator(".cm-md-image img").first()).toBeVisible();
+    const id = new URL(note.url()).searchParams.get("noteId")!;
+    const content = () => main.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id);
+    await expect.poll(content).toBe(markdown);
+    await main.locator(".main-images-button").click();
+    const tiles = main.locator(".library-tile");
+    await expect(tiles.locator("img")).toHaveCount(3);
+    const search = main.locator(".image-library input[type=search]");
+    await search.fill("271");
+    await expect(tiles).toHaveCount(1);
+    await tiles.click();
+    await expect(main.locator(".library-note")).toHaveCount(1);
+    await main.keyboard.press("Escape");
+    await search.fill("");
+    await main.locator(".library-delete").click();
+    const confirm = main.locator(".library-confirm");
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(tiles).toHaveCount(1);
+    expect(readdirSync(path.join(userData, "images"))).toEqual([name]);
+    await main.locator(".library-pick input").check();
+    await main.locator(".library-delete").click();
+    await expect(confirm).toBeDisabled();
+    await main.locator(".library-force").check();
+    await confirm.click();
+    await expect(note.locator(".cm-md-image-status:visible")).toHaveCount(2);
+    expect(await content()).toBe(markdown);
+    expect(readdirSync(path.join(userData, "images"))).toEqual([]);
+    await main.locator(".main-images-button").click();
+    await expect(main.locator(".main-note-row")).toHaveCount(1);
+  } finally {
+    await app.close();
+  }
+});
+
 test("图片两侧和相邻图片之间可见光标并能插入文字", async () => {
   const app = await launchTestApp({
     args: ["."], cwd: path.resolve("."),

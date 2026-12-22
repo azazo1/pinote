@@ -8,7 +8,7 @@ use crate::{Store, StoreError, store::unix_timestamp_millis};
 const GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 // 与本地一样保守匹配附件路径, 不依赖说明, 宽度或其他 Markdown 标记是否完整.
-fn references(markdown: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn references(markdown: &str) -> impl Iterator<Item = &str> {
     markdown.match_indices("images/").filter_map(|(offset, prefix)| {
         let tail = &markdown[offset + prefix.len()..];
         let digest = tail.get(..64)?;

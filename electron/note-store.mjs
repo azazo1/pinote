@@ -6,7 +6,7 @@ import { normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
 import { IMAGE_FILE, retainImages } from "./images/cleanup.mjs";
 import { defaultShortcutBindings, normalizeShortcutBindings } from "./shortcut-settings.mjs";
 
-const CURRENT_VERSION = 13;
+const CURRENT_VERSION = 14;
 const DEFAULT_COLOR = "lemon";
 const NOTE_COLORS = new Set(["lemon", "mint", "coral", "sky", "paper"]);
 const DEFAULT_SHELF_PLACEMENT = Object.freeze({ x: 1, y: 0.5, edge: "right" });
@@ -444,6 +444,7 @@ function createEmptyState(platform = process.platform) {
     deviceId: randomUUID(),
     notes: [],
     unreferencedImages: {},
+    skippedDownloads: {},
     windows: {},
     deleted: [],
     localOnlyIds: [],
@@ -490,6 +491,8 @@ function normalizeState(value, platform = process.platform) {
     notes,
     unreferencedImages: Object.fromEntries(Object.entries(value?.unreferencedImages ?? {}).filter(([name, since]) =>
       IMAGE_FILE.test(name) && Number.isSafeInteger(since) && since > 0 && since <= migratedAt)),
+    skippedDownloads: Object.fromEntries(Object.entries(value?.skippedDownloads ?? {}).filter(([name, skip]) =>
+      IMAGE_FILE.test(name) && skip === true)),
     windows,
     deleted: Array.isArray(value?.deleted) ? value.deleted.filter(isLocalDeletion).map((item) => ({ ...item, dirty: item.dirty !== false })) : [],
     localOnlyIds: normalizeLocalOnlyIds(value?.localOnlyIds, noteIds),

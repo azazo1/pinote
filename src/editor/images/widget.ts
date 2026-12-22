@@ -129,6 +129,10 @@ export class ImageWidget extends WidgetType {
         try {
           const data = await window.noteAPI.readImage(name);
           if (!root.isConnected || current !== generation) return;
+          if (image.src.startsWith("blob:")) {
+            URL.revokeObjectURL(image.src);
+            image.removeAttribute("src");
+          }
           if (!data || data === "expired") {
             placeholder(data === "expired" ? "图片已过期" : "图片暂不可用", data === "expired");
             return;
@@ -139,7 +143,7 @@ export class ImageWidget extends WidgetType {
         }
       };
       const unsubscribe = window.noteAPI.onImageChanged((changed) => {
-        if (changed === name && !image.src) void load();
+        if (changed === name) void load();
       });
       root.addEventListener("dispose", unsubscribe, { once: true });
       void load();

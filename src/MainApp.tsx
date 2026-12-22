@@ -1,6 +1,7 @@
-import { ArrowLeft, Cloud, Folder, Hash, Plus, Power, Search, Settings, StickyNote, X } from "lucide-react";
+import { ArrowLeft, Cloud, Folder, Hash, Images, Plus, Power, Search, Settings, StickyNote, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MainNoteList } from "./components/MainNoteList";
+import { ImageLibrary } from "./components/images/ImageLibrary";
 import { SettingsCenter, type SettingsSection } from "./components/settings/SettingsCenter";
 import { statusBarLabel } from "./lib/update-status";
 import type { NoteSummary, SyncStatus, UpdateSnapshot } from "./types";
@@ -13,7 +14,7 @@ export default function MainApp() {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [tagFilters, setTagFilters] = useState<string[]>([]);
   const [noteView, setNoteView] = useState<"active" | "archived">("active");
-  const [activeView, setActiveView] = useState<"notes" | "settings">("notes");
+  const [activeView, setActiveView] = useState<"notes" | "settings" | "images">("notes");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({ state: "idle", message: "同步未启用" });
   const [updateState, setUpdateState] = useState<UpdateSnapshot | null>(null);
@@ -40,6 +41,10 @@ export default function MainApp() {
 
   useEffect(() => noteAPI.onCommand((command) => {
     if (command === "focus-search") {
+      if (activeView === "images") {
+        searchInputRef.current?.select();
+        return;
+      }
       setActiveView("notes");
       window.requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -49,7 +54,7 @@ export default function MainApp() {
       setSettingsSection("general");
       setActiveView("settings");
     }
-  }), []);
+  }), [activeView]);
 
   const scopedNotes = useMemo(
     () => notes.filter((note) => noteView === "active" ? note.archivedAt === null : note.archivedAt !== null),
@@ -211,12 +216,12 @@ export default function MainApp() {
   const updateBadge = updateState ? statusBarLabel(updateState) : null;
 
   return (
-    <main className={`main-shell${activeView === "settings" ? " is-settings" : ""}`}>
+    <main className={`main-shell is-${activeView}`}>
       <header className="main-header">
         <div className="main-brand">
           <span className="main-brand-mark" aria-hidden="true"><StickyNote size={18} /></span>
           <strong>Pinote</strong>
-          <span>{notes.length}</span>
+          <span>{activeView === "images" ? "图片管理" : notes.length}</span>
         </div>
         <div className="main-header-actions">
           <button
@@ -228,6 +233,13 @@ export default function MainApp() {
             onClick={() => void requestQuit()}
           >
             <Power size={17} />
+          </button>
+          <button type="button" className="main-icon-button main-images-button"
+            aria-label={activeView === "images" ? "返回便签" : "图片管理"}
+            title={activeView === "images" ? "返回便签" : "图片管理"}
+            aria-pressed={activeView === "images"}
+            onClick={() => setActiveView(activeView === "images" ? "notes" : "images")}>
+            {activeView === "images" ? <ArrowLeft size={17} /> : <Images size={17} />}
           </button>
           <button
             className={`main-icon-button sync-${syncStatus.state}`}
@@ -380,7 +392,7 @@ export default function MainApp() {
           </div>
         )}
       </section>
-      </> : (
+      </> : activeView === "images" ? <ImageLibrary searchRef={searchInputRef} /> : (
         <SettingsCenter
           section={settingsSection}
           status={syncStatus}

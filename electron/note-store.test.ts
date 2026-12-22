@@ -200,7 +200,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(13);
+    expect(restored.state.version).toBe(14);
     expect(restored.state).not.toHaveProperty("groupDocked");
     expect(restored.state).not.toHaveProperty("dockMode");
     expect(restored.getDockState(first.id)).toBe("inline");
@@ -256,7 +256,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(13);
+    expect(restored.state.version).toBe(14);
     expect(restored.getShelfPlacement(101)).toEqual({ x: 1, y: 0.32, edge: "right" });
     expect(restored.state.shelf).not.toHaveProperty("positions");
   });
@@ -714,7 +714,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath);
     await restored.load();
 
-    expect(restored.state.version).toBe(13);
+    expect(restored.state.version).toBe(14);
     expect(restored.getNote(note.id)).toMatchObject({ groupName: "", tags: [], archivedAt: null });
   });
 
@@ -729,7 +729,7 @@ describe("NoteStore", () => {
     const restored = new NoteStore(dataPath, "linux");
     await restored.load();
 
-    expect(restored.state.version).toBe(13);
+    expect(restored.state.version).toBe(14);
     expect(restored.getPreferences()).toMatchObject({
       showMainOnLogin: true,
       closeMainToTray: true,

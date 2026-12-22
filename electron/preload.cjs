@@ -36,6 +36,10 @@ contextBridge.exposeInMainWorld("noteAPI", {
   importImage: (data) => ipcRenderer.invoke("image:import", data),
   readImage: (name) => ipcRenderer.invoke("image:read", name),
   imageAction: (source, menu) => ipcRenderer.invoke("image:action", source, menu),
+  listLocalImages: () => ipcRenderer.invoke("library:local"),
+  listCloudImages: () => ipcRenderer.invoke("library:cloud"),
+  libraryAction: (name, action, revision) => ipcRenderer.invoke("library:action", name, action, revision),
+  removeImages: (scope, revision, items) => ipcRenderer.invoke("library:remove", scope, revision, items),
   onImageChanged: (callback) => {
     imageListeners.add(callback);
     return () => imageListeners.delete(callback);

@@ -25,9 +25,10 @@ export function imageName(data) {
 }
 
 export class ImageStore {
-  constructor(userDataPath, notify, pending = {}) {
+  constructor(userDataPath, notify, pending = {}, skipped = {}) {
     this.directory = path.join(userDataPath, "images");
     this.pending = pending;
+    this.skipped = skipped;
     this.removing = new Map();
     this.expired = new Set();
     this.notify = notify;
@@ -61,6 +62,7 @@ export class ImageStore {
     // 重复粘贴也要取消清理. 如果删除已经发出, 等它完成后再决定是否需要写入.
     delete this.pending[name];
     await this.removing.get(name);
+    if (expectedName && this.skipped[name]) return;
     if (await this.has(name)) return name;
     await mkdir(this.directory, { recursive: true });
     const temporary = path.join(this.directory, `${randomUUID()}.tmp`);
@@ -71,17 +73,22 @@ export class ImageStore {
       await unlink(temporary).catch(() => {});
       throw error;
     }
+    delete this.skipped[name];
     this.notify(name);
     return name;
   }
 
   async removeUnused(name) {
+    if (this.removing.has(name)) return false;
     const removal = unlink(this.file(name)).catch((error) => {
       if (error.code !== "ENOENT") throw error;
+      return false;
     });
     this.removing.set(name, removal);
     try {
-      await removal;
+      if (await removal === false) return false;
+      this.notify(name);
+      return true;
     } finally {
       this.removing.delete(name);
     }

@@ -212,7 +212,33 @@ export interface NoteMenuRequest {
   anchor: { x: number; y: number } | null;
 }
 
+export interface ImageCopy {
+  name: string;
+  size?: number | null;
+  time?: number | null;
+  version?: number;
+  expired: boolean;
+  due: number | null;
+  notes: { id: string; title: string }[];
+}
+
+export interface CloudInventory {
+  revision: number;
+  quota: number;
+  images: ImageCopy[];
+}
+
+export type ImageLocation = "local" | "cloud";
+export type LibraryAction = "menu" | "open" | "copy" | "save" | "reference" | "restore";
+
 export interface NoteAPI {
+  listLocalImages: () => Promise<ImageCopy[]>;
+  listCloudImages: () => Promise<CloudInventory | null>;
+  libraryAction(name: string, action: "thumbnail" | "preview", revision?: number): Promise<Uint8Array<ArrayBuffer>>;
+  libraryAction(name: string, action: LibraryAction, revision?: number): Promise<"delete" | "restore" | undefined>;
+  removeImages: (scope: ImageLocation, revision: number | undefined, items: {
+    name: string; version: number; noteIds: string[]; force: boolean;
+  }[]) => Promise<string[]>;
   chooseImages: () => Promise<string[]>;
   importImage: (data: Uint8Array) => Promise<string>;
   readImage: (name: string) => Promise<Uint8Array<ArrayBuffer> | "expired" | null>;

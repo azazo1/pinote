@@ -6,21 +6,29 @@ export const IMAGE_GRACE_MS = 7 * 24 * HOUR;
 export const IMAGE_FILE = /^[a-f0-9]{64}\.webp$/;
 
 // 清理比上传更保守. 编辑中的 Markdown, 嵌套说明和普通链接也可能包含附件路径.
-export function retainImages(pending, markdown) {
-  for (const match of markdown.matchAll(/images\/([a-f0-9]{64}\.webp)/g)) delete pending[match[1]];
+export function* referencedImages(markdown) {
+  for (const match of markdown.matchAll(/images\/([a-f0-9]{64}\.webp)/g)) yield match[1];
 }
 
-export async function cleanImages(store, images, flush, now = Date.now()) {
-  if (!store.canCleanImages) return 0;
+export function retainImages(pending, markdown) {
+  for (const name of referencedImages(markdown)) delete pending[name];
+}
+
+export async function managedFiles(images) {
   const directory = await lstat(images.directory).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (!directory?.isDirectory()) return 0;
+  if (!directory?.isDirectory()) return [];
   const files = await readdir(images.directory, { withFileTypes: true });
+  return files.filter((entry) => entry.isFile() && IMAGE_FILE.test(entry.name)).map((entry) => entry.name);
+}
+
+export async function cleanImages(store, images, flush, now = Date.now()) {
+  if (!store.canCleanImages) return 0;
+  const files = await managedFiles(images);
   const pending = store.state.unreferencedImages;
-  const unused = Object.fromEntries(files.filter((entry) => entry.isFile() && IMAGE_FILE.test(entry.name))
-    .map(({ name }) => [name, pending[name] ?? now]));
+  const unused = Object.fromEntries(files.map((name) => [name, pending[name] ?? now]));
   // 直接扫描全部便签, 包括草稿, 归档, 仅本地便签和冲突副本.
   for (const note of store.state.notes) retainImages(unused, note.markdown);
   const names = Object.keys(unused);

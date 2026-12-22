@@ -9,6 +9,7 @@ import { NoteStore } from "./note-store.mjs";
 import { ImageStore } from "./images/store.mjs";
 import { scheduleImageCleanup } from "./images/cleanup.mjs";
 import { imageDialogs, registerImageIpc } from "./images/actions.mjs";
+import { registerLibraryIpc } from "./images/library-ipc.mjs";
 import { ModifierWatcher } from "./input/modifier-watcher.mjs";
 import { ShortcutManager } from "./shortcut-manager.mjs";
 import { SHORTCUT_COMMANDS } from "./shortcut-settings.mjs";
@@ -99,10 +100,12 @@ function startApplication() {
       isAppActive: () => process.platform === "darwin" ? app.isActive() : Boolean(BrowserWindow.getFocusedWindow()),
     });
     const images = new ImageStore(app.getPath("userData"), (name) => windows.broadcast("image:changed", name),
-      store.state.unreferencedImages);
-    registerImageIpc(images);
-    app.once("will-quit", scheduleImageCleanup(store, images, () => !quitStarted && windows.flushPendingNotes()));
+      store.state.unreferencedImages, store.state.skippedDownloads);
+    const flush = () => !quitStarted && windows.flushPendingNotes();
     sync = new SyncService(store, windows, images);
+    registerImageIpc(images, sync);
+    app.once("will-quit", scheduleImageCleanup(store, images, flush));
+    registerLibraryIpc(store, images, windows, sync, flush);
     updateWindow = new UpdateWindow();
     updateService = new UpdateService({
       store,

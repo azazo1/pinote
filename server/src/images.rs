@@ -2,7 +2,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -14,6 +14,7 @@ use crate::Store;
 
 pub(crate) fn routes() -> Router<Store> {
     Router::new()
+        .route("/v1/images", get(crate::image_library::list).post(crate::image_library::remove))
         .route("/v1/images/{digest}", get(download).head(probe).put(upload))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
 }
@@ -24,7 +25,11 @@ fn db_error(cause: sqlx::Error) -> StatusCode {
 }
 
 // HEAD 不读取图片本身. 404 表示可上传, 410 表示已轮换, 不允许重新上传.
-async fn probe(State(store): State<Store>, Path(digest): Path<String>) -> Result<StatusCode, StatusCode> {
+async fn probe(State(store): State<Store>, Path(digest): Path<String>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
+    // 右键菜单只是检查可下载性, 不应重置无引用保护期.
+    if headers.contains_key("x-pinote-preview") {
+        return image_status(&store, &digest).await;
+    }
     // 客户端先探测或上传附件, 随后才提交正文. 防止在这两个请求间回收旧副本.
     let _writer = store.writer.lock().await;
     reserve_image(&store, &digest).await
@@ -36,6 +41,10 @@ async fn reserve_image(store: &Store, digest: &str) -> Result<StatusCode, Status
         .execute(&store.pool)
         .await
         .map_err(db_error)?;
+    image_status(store, digest).await
+}
+
+async fn image_status(store: &Store, digest: &str) -> Result<StatusCode, StatusCode> {
     let live = sqlx::query_scalar::<_, bool>("SELECT data IS NOT NULL FROM images WHERE digest = ?")
         .bind(digest)
         .fetch_optional(&store.pool)
@@ -72,9 +81,10 @@ async fn upload(
     let mut tx = store.pool.begin().await.map_err(db_error)?;
     // 单张超过整个限额时只记录过期状态, 不挤掉所有已有图片.
     let fits = data.len() as i64 <= store.image_quota;
-    let result = sqlx::query("INSERT INTO images (digest, data) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING")
+    let result = sqlx::query("INSERT INTO images (digest, data, uploaded_at) VALUES (?, ?, ?) ON CONFLICT(digest) DO NOTHING")
         .bind(&digest)
         .bind(fits.then_some(data.as_ref()))
+        .bind(crate::store::unix_timestamp_millis())
         .execute(&mut *tx).await.map_err(db_error)?;
     if result.rows_affected() == 0 {
         tx.rollback().await.map_err(db_error)?;

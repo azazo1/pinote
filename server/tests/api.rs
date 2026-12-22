@@ -113,6 +113,48 @@ async fn image_rotation_keeps_upload_order_and_expiration_across_restarts() {
 }
 
 #[tokio::test]
+async fn image_library_rechecks_references_and_distinguishes_forced_removal() {
+    let directory = TempDir::new().unwrap();
+    let app = test_app(&directory.path().join("pinote.db")).await;
+    let data = b"RIFFxxxxWEBPtest";
+    let digest = format!("{:x}", Sha256::digest(data));
+    let upload = || Request::builder().method("PUT").uri(format!("/v1/images/{digest}"))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::from(data.as_slice())).unwrap();
+    let library = |body: Option<Value>| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder().method(if body.is_some() { "POST" } else { "GET" })
+                .uri("/v1/images").header("authorization", format!("Bearer {TOKEN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.unwrap_or_default().to_string())).unwrap();
+            let response = app.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            serde_json::from_slice::<Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+        }
+    };
+    assert_eq!(app.clone().oneshot(upload()).await.unwrap().status(), StatusCode::CREATED);
+    let list = library(None).await;
+    assert_eq!(list["images"][0]["size"], data.len());
+    let mut item = json!({ "digest": digest, "sequence": list["images"][0]["sequence"], "noteIds": [], "force": false });
+    assert_eq!(library(Some(json!([item]))).await, json!([digest]));
+    assert_eq!(app.clone().oneshot(upload()).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(library(Some(json!([item]))).await, json!([]));
+    item["sequence"] = library(None).await["images"][0]["sequence"].clone();
+    let markdown = format!("![](images/{digest}.webp)").repeat(2);
+    let note = change("a", "示例", &markdown, 0, 1000);
+    assert_eq!(send_sync(app.clone(), TOKEN, request(vec![note], vec![])).await.0, StatusCode::OK);
+    assert_eq!(library(None).await["images"][0]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(library(Some(json!([item]))).await, json!([]));
+    item["force"] = json!(true);
+    assert_eq!(library(Some(json!([item]))).await, json!([]));
+    item["noteIds"] = json!(["a"]);
+    assert_eq!(library(Some(json!([item]))).await, json!([digest]));
+    assert_eq!(app.clone().oneshot(upload()).await.unwrap().status(), StatusCode::GONE);
+    assert!(library(None).await["images"][0]["size"].is_null());
+}
+
+#[tokio::test]
 async fn cleanup_waits_for_the_last_reference_and_allows_reupload() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("pinote.db");
@@ -132,6 +174,12 @@ async fn cleanup_waits_for_the_last_reference_and_allows_reupload() {
     let age = || sqlx::query("UPDATE unreferenced_images SET since = 1").execute(&db);
     assert_eq!(app.clone().oneshot(image("PUT")).await.unwrap().status(), StatusCode::CREATED);
     assert_eq!(store.clean_images().await.unwrap(), 0);
+    assert_eq!(age().await.unwrap().rows_affected(), 1);
+
+    // 缺图菜单探测不能延长云端图片的保护期.
+    let mut preview = image("HEAD");
+    preview.headers_mut().insert("x-pinote-preview", "1".parse().unwrap());
+    assert_eq!(app.clone().oneshot(preview).await.unwrap().status(), StatusCode::OK);
     assert_eq!(age().await.unwrap().rows_affected(), 1);
 
     // 重新上传前的探测与正文提交之间也需要保护.

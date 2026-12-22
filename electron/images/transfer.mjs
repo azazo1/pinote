@@ -1,4 +1,4 @@
-import { MAX_IMAGE_BYTES } from "./store.mjs";
+import { imageName, MAX_IMAGE_BYTES } from "./store.mjs";
 
 const CONFIRMED_MS = 60 * 60 * 1000;
 
@@ -31,12 +31,27 @@ export class ImageTransfer {
     this.images.expired.clear();
   }
 
-  request(connection, name, method, body) {
+  request(connection, name, method, body, headers = {}) {
     return fetch(`${connection.url}/v1/images/${name.slice(0, 64)}`, {
       method, body, redirect: "error",
-      headers: { authorization: `Bearer ${connection.token}` },
+      headers: { ...headers, authorization: `Bearer ${connection.token}` },
       signal: AbortSignal.any([connection.signal, AbortSignal.timeout(30_000)]),
     });
+  }
+
+  async readRemote(connection, name) {
+    const response = await this.request(connection, name, "GET");
+    const data = await readBytes(response, MAX_IMAGE_BYTES);
+    if (imageName(data) !== name) throw new Error("云端图片校验失败");
+    return data;
+  }
+
+  async restore(connection, name) {
+    const data = await this.readRemote(connection, name);
+    await this.images.put(data);
+    this.images.expired.delete(name);
+    this.retryAfter.delete(name);
+    this.confirmed.delete(name);
   }
 
   async upload(connection, name) {
@@ -52,7 +67,7 @@ export class ImageTransfer {
   }
 
   async download(connection, name) {
-    if (this.images.expired.has(name) || (this.retryAfter.get(name) ?? 0) > Date.now()) return;
+    if (this.images.skipped[name] || this.images.expired.has(name) || (this.retryAfter.get(name) ?? 0) > Date.now()) return;
     if (await this.images.has(name)) return;
     const response = await this.request(connection, name, "GET");
     if (response.status === 410) {
