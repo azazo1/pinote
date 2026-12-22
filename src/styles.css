@@ -916,7 +916,8 @@ button {
 
 .cm-md-image {
   position: relative;
-  display: inline-block;
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
   vertical-align: middle;
   text-indent: 0;
   line-height: 0;
@@ -924,34 +925,29 @@ button {
 }
 
 .cm-md-image img:not([hidden]) {
+  grid-area: 1 / 1;
   display: block;
   width: 100%;
   height: auto;
   cursor: zoom-in;
 }
 
-/* 保留整块拖动热区, 只在图角画两道细线. */
+/* 与图片共用同一格. 斜线是热区内的背景, 不单独定位到图片外层. */
 .cm-md-image-handle {
-  position: absolute;
-  bottom: 0;
-  right: 0;
+  grid-area: 1 / 1;
+  place-self: end;
+  appearance: none;
   width: min(24px, 100%);
   height: min(24px, 100%);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
   border: none;
-  background: transparent;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke-linecap='round'%3E%3Cpath d='M11 18l7-7m-3 7 3-3' stroke='white' stroke-width='2.8' stroke-opacity='.85'/%3E%3Cpath d='M11 18l7-7m-3 7 3-3' stroke='%2330322c' stroke-width='1.4'/%3E%3C/svg%3E") right bottom / contain no-repeat;
   padding: 0;
   cursor: nwse-resize;
   touch-action: none;
   opacity: 0;
-}
-
-.cm-md-image-handle::after {
-  content: "";
-  position: absolute;
-  inset: auto 2px 2px auto;
-  width: min(10px, 100%);
-  height: min(10px, 100%);
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' stroke-linecap='round'%3E%3Cpath d='M1.5 8.5l7-7m-3 7 3-3' stroke='white' stroke-width='2.8' stroke-opacity='.85'/%3E%3Cpath d='M1.5 8.5l7-7m-3 7 3-3' stroke='%2330322c' stroke-width='1.4'/%3E%3C/svg%3E") right bottom / contain no-repeat;
 }
 
 .cm-md-image:is(:hover, :focus-within) .cm-md-image-handle {
