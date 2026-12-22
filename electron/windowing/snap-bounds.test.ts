@@ -4,6 +4,15 @@ import { SNAP_THRESHOLD, snapBounds, snapWindowsNote } from "./snap-bounds.mjs";
 const workArea = { x: 0, y: 0, width: 1000, height: 700 };
 
 describe("snapBounds", () => {
+  it("Windows 贴边和同列吸附只在 16 个逻辑像素内触发", () => {
+    const row = { x: 300, y: 200, width: 253, height: 22, collapsed: true };
+    const proposal = { x: 16, y: 238, width: 253, height: 22 };
+    expect(snapWindowsNote(proposal, [], workArea).x).toBe(0);
+    expect(snapWindowsNote({ ...proposal, x: 17 }, [], workArea).x).toBe(17);
+    expect(snapWindowsNote({ ...proposal, x: 316 }, [row], workArea)).toMatchObject({ x: 300, y: 222 });
+    expect(snapWindowsNote({ ...proposal, x: 316, y: 239 }, [row], workArea)).toMatchObject({ x: 316, y: 239 });
+  });
+
   it("Windows 同列优先贴空行, 不重叠已有标题条, 不改变其他平台的同边对齐", () => {
     const top = { x: 300, y: 200, width: 253, height: 22, collapsed: true };
     const bottom = { ...top, y: 222 };
