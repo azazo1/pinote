@@ -1,5 +1,7 @@
 import { MAX_IMAGE_BYTES } from "./store.mjs";
 
+const CONFIRMED_MS = 60 * 60 * 1000;
+
 export async function readBytes(response, limit) {
   if (!response.ok || !response.body) throw new Error(`图片下载失败: HTTP ${response.status}`);
   const chunks = [];
@@ -19,7 +21,7 @@ export function imageNames(markdown) {
 export class ImageTransfer {
   constructor(images) {
     this.images = images;
-    this.confirmed = new Set();
+    this.confirmed = new Map();
     this.retryAfter = new Map();
   }
 
@@ -38,13 +40,14 @@ export class ImageTransfer {
   }
 
   async upload(connection, name) {
-    if (this.confirmed.has(name) || this.images.expired.has(name) || !await this.images.has(name)) return;
+    // 云端可能已清理无引用附件, 不能在整个进程生命周期里跳过存在性检查.
+    if ((this.confirmed.get(name) ?? 0) > Date.now() || this.images.expired.has(name) || !await this.images.has(name)) return;
     let response = await this.request(connection, name, "HEAD");
     if (response.status === 404) {
       response = await this.request(connection, name, "PUT", await this.images.read(name));
     }
     if (response.status === 410) this.images.markExpired(name);
-    else if (response.ok) this.confirmed.add(name);
+    else if (response.ok) this.confirmed.set(name, Date.now() + CONFIRMED_MS);
     else throw new Error(`图片上传失败: HTTP ${response.status}, 请检查同步服务版本`);
   }
 
@@ -60,7 +63,7 @@ export class ImageTransfer {
     } else {
       const data = await readBytes(response, MAX_IMAGE_BYTES);
       await this.images.put(data, name);
-      this.confirmed.add(name);
+      this.confirmed.set(name, Date.now() + CONFIRMED_MS);
       this.retryAfter.delete(name);
     }
   }

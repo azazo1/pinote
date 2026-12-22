@@ -46,6 +46,24 @@ it("导入后以 WebP 内容去重, 改宽度不重传, 过期后仍可读取本
   expect(request.mock.calls.map(([, init]) => init.method)).toEqual(["HEAD", "PUT", "GET", "HEAD", "GET"]);
 });
 
+it("长时间后重新引用已清理的图片会重新检查并上传", async () => {
+  const sender = await client();
+  const name = await sender.images.put(Buffer.from("RIFFxxxxWEBPtest"));
+  const request = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 201 }));
+  vi.stubGlobal("fetch", request);
+  await sender.upload(connection, name);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 86_400_000);
+  try {
+    await sender.upload(connection, name);
+    expect(request.mock.calls.map(([, init]) => init.method)).toEqual(["HEAD", "HEAD", "PUT"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("下载校验失败不污染缓存, 下一次可以重试", async () => {
   const receiver = await client();
   const name = `${"a".repeat(64)}.webp`;

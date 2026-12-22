@@ -33,6 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let database_path = cli.data_dir.join("pinote.db");
     let store = Store::open_with_image_quota(&database_path, i64::from(cli.image_quota_mib) * 1024 * 1024).await?;
+    let cleanup = tokio::spawn(store.clone().run_image_cleanup());
     let app = build_router(store, &files.token);
     let address = SocketAddr::new(cli.host, cli.port);
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -40,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    cleanup.abort();
     info!("Pinote 同步服务已停止");
     Ok(())
 }

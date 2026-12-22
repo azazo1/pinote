@@ -7,6 +7,7 @@ import { configureAppLogging, installProcessErrorHandlers, logRuntimeInfo, setLo
 import { avoidanceModifierOptions, normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
 import { NoteStore } from "./note-store.mjs";
 import { ImageStore } from "./images/store.mjs";
+import { scheduleImageCleanup } from "./images/cleanup.mjs";
 import { imageDialogs, registerImageIpc } from "./images/actions.mjs";
 import { ModifierWatcher } from "./input/modifier-watcher.mjs";
 import { ShortcutManager } from "./shortcut-manager.mjs";
@@ -97,8 +98,10 @@ function startApplication() {
       hideDock: hideDockIcon,
       isAppActive: () => process.platform === "darwin" ? app.isActive() : Boolean(BrowserWindow.getFocusedWindow()),
     });
-    const images = new ImageStore(app.getPath("userData"), (name) => windows.broadcast("image:changed", name));
+    const images = new ImageStore(app.getPath("userData"), (name) => windows.broadcast("image:changed", name),
+      store.state.unreferencedImages);
     registerImageIpc(images);
+    app.once("will-quit", scheduleImageCleanup(store, images, () => !quitStarted && windows.flushPendingNotes()));
     sync = new SyncService(store, windows, images);
     updateWindow = new UpdateWindow();
     updateService = new UpdateService({

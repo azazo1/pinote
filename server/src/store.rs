@@ -123,6 +123,10 @@ impl Store {
         for change in &request.changes {
             apply_change(&mut transaction, change, &mut conflicts).await?;
         }
+        // 在两次扫描之间重新引用又移除, 也要重新计算保护期.
+        crate::image_cleanup::retain_images(
+            &mut transaction, request.changes.iter().map(|change| change.markdown.as_str()),
+        ).await?;
         for deletion in &request.deletions {
             apply_deletion(&mut transaction, deletion, &request.device_id).await?;
         }
@@ -356,7 +360,7 @@ fn conflict_title(title: &str) -> String {
     value
 }
 
-fn unix_timestamp_millis() -> i64 {
+pub(crate) fn unix_timestamp_millis() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     SystemTime::now()

@@ -3,9 +3,10 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import log from "electron-log/main.js";
 import { normalizeAvoidanceModifier } from "./avoidance-settings.mjs";
+import { IMAGE_FILE, retainImages } from "./images/cleanup.mjs";
 import { defaultShortcutBindings, normalizeShortcutBindings } from "./shortcut-settings.mjs";
 
-const CURRENT_VERSION = 12;
+const CURRENT_VERSION = 13;
 const DEFAULT_COLOR = "lemon";
 const NOTE_COLORS = new Set(["lemon", "mint", "coral", "sky", "paper"]);
 const DEFAULT_SHELF_PLACEMENT = Object.freeze({ x: 1, y: 0.5, edge: "right" });
@@ -25,11 +26,15 @@ export class NoteStore {
   }
 
   async load() {
+    this.canCleanImages = false;
     try {
       const raw = await readFile(this.filePath, "utf8");
-      this.state = normalizeState(JSON.parse(raw), this.platform);
+      const saved = JSON.parse(raw);
+      this.state = normalizeState(saved, this.platform);
+      this.canCleanImages = Array.isArray(saved?.notes);
       log.info("便签数据已加载", { notes: this.state.notes.length, version: this.state.version });
     } catch (error) {
+      this.canCleanImages = error?.code === "ENOENT";
       if (error?.code !== "ENOENT") log.error("读取便签数据失败", error);
       this.state = createEmptyState(this.platform);
     }
@@ -198,6 +203,7 @@ export class NoteStore {
     ) return this.getRenderableNote(id);
     note.title = next.title;
     note.markdown = next.markdown;
+    if (markdownChanged) retainImages(this.state.unreferencedImages, note.markdown);
     note.color = next.color;
     note.groupName = next.groupName;
     note.tags = next.tags;
@@ -392,6 +398,9 @@ export class NoteStore {
     }
 
     this.state.notes = [...nextNotes, ...drafts];
+    if (Object.keys(this.state.unreferencedImages).length) {
+      for (const note of nextNotes) retainImages(this.state.unreferencedImages, note.markdown);
+    }
     this.state.deleted = nextDeleted;
     const activeIds = new Set(this.state.notes.map((note) => note.id));
     for (const id of Object.keys(this.state.windows)) {
@@ -418,8 +427,12 @@ export class NoteStore {
         await mkdir(path.dirname(this.filePath), { recursive: true });
         await writeFile(this.tempPath, JSON.stringify(persistedState, null, 2), "utf8");
         await rename(this.tempPath, this.filePath);
+        return true;
       })
-      .catch((error) => log.error("保存便签数据失败", error));
+      .catch((error) => {
+        log.error("保存便签数据失败", error);
+        return false;
+      });
     return this.writeQueue;
   }
 
@@ -430,6 +443,7 @@ function createEmptyState(platform = process.platform) {
     version: CURRENT_VERSION,
     deviceId: randomUUID(),
     notes: [],
+    unreferencedImages: {},
     windows: {},
     deleted: [],
     localOnlyIds: [],
@@ -474,6 +488,8 @@ function normalizeState(value, platform = process.platform) {
     version: CURRENT_VERSION,
     deviceId,
     notes,
+    unreferencedImages: Object.fromEntries(Object.entries(value?.unreferencedImages ?? {}).filter(([name, since]) =>
+      IMAGE_FILE.test(name) && Number.isSafeInteger(since) && since > 0 && since <= migratedAt)),
     windows,
     deleted: Array.isArray(value?.deleted) ? value.deleted.filter(isLocalDeletion).map((item) => ({ ...item, dirty: item.dirty !== false })) : [],
     localOnlyIds: normalizeLocalOnlyIds(value?.localOnlyIds, noteIds),

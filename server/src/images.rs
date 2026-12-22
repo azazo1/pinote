@@ -25,6 +25,17 @@ fn db_error(cause: sqlx::Error) -> StatusCode {
 
 // HEAD 不读取图片本身. 404 表示可上传, 410 表示已轮换, 不允许重新上传.
 async fn probe(State(store): State<Store>, Path(digest): Path<String>) -> Result<StatusCode, StatusCode> {
+    // 客户端先探测或上传附件, 随后才提交正文. 防止在这两个请求间回收旧副本.
+    let _writer = store.writer.lock().await;
+    reserve_image(&store, &digest).await
+}
+
+async fn reserve_image(store: &Store, digest: &str) -> Result<StatusCode, StatusCode> {
+    sqlx::query("DELETE FROM unreferenced_images WHERE digest = ?")
+        .bind(digest)
+        .execute(&store.pool)
+        .await
+        .map_err(db_error)?;
     let live = sqlx::query_scalar::<_, bool>("SELECT data IS NOT NULL FROM images WHERE digest = ?")
         .bind(digest)
         .fetch_optional(&store.pool)
@@ -67,7 +78,7 @@ async fn upload(
         .execute(&mut *tx).await.map_err(db_error)?;
     if result.rows_affected() == 0 {
         tx.rollback().await.map_err(db_error)?;
-        return probe(State(store.clone()), Path(digest)).await;
+        return reserve_image(&store, &digest).await;
     }
     store.rotate_images(&mut tx).await.map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
@@ -86,6 +97,8 @@ impl Store {
         .bind(self.image_quota)
         .execute(&mut **tx).await?;
         if result.rows_affected() > 0 {
+            sqlx::query("DELETE FROM unreferenced_images WHERE digest IN (SELECT digest FROM images WHERE data IS NULL)")
+                .execute(&mut **tx).await?;
             info!(expired = result.rows_affected(), "云端图片已轮换");
         }
         Ok(())

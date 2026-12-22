@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import { IMAGE_FILE } from "./cleanup.mjs";
 
 export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 export const MAX_INPUT_BYTES = 64 * 1024 * 1024;
@@ -24,14 +25,16 @@ export function imageName(data) {
 }
 
 export class ImageStore {
-  constructor(userDataPath, notify) {
+  constructor(userDataPath, notify, pending = {}) {
     this.directory = path.join(userDataPath, "images");
+    this.pending = pending;
+    this.removing = new Map();
     this.expired = new Set();
     this.notify = notify;
   }
 
   file(name) {
-    if (typeof name !== "string" || !/^[a-f0-9]{64}\.webp$/.test(name)) {
+    if (typeof name !== "string" || !IMAGE_FILE.test(name)) {
       throw new Error("图片引用无效");
     }
     return path.join(this.directory, name);
@@ -55,6 +58,9 @@ export class ImageStore {
   async put(data, expectedName) {
     const name = imageName(data);
     if (expectedName && name !== expectedName) throw new Error("下载的图片校验失败");
+    // 重复粘贴也要取消清理. 如果删除已经发出, 等它完成后再决定是否需要写入.
+    delete this.pending[name];
+    await this.removing.get(name);
     if (await this.has(name)) return name;
     await mkdir(this.directory, { recursive: true });
     const temporary = path.join(this.directory, `${randomUUID()}.tmp`);
@@ -67,6 +73,18 @@ export class ImageStore {
     }
     this.notify(name);
     return name;
+  }
+
+  async removeUnused(name) {
+    const removal = unlink(this.file(name)).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    this.removing.set(name, removal);
+    try {
+      await removal;
+    } finally {
+      this.removing.delete(name);
+    }
   }
 
   markExpired(name) {

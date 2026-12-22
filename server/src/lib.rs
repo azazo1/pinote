@@ -1,6 +1,7 @@
 pub mod api;
 pub mod bootstrap;
 mod auth;
+mod image_cleanup;
 mod images;
 pub mod model;
 pub mod store;

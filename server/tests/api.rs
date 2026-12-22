@@ -113,6 +113,54 @@ async fn image_rotation_keeps_upload_order_and_expiration_across_restarts() {
 }
 
 #[tokio::test]
+async fn cleanup_waits_for_the_last_reference_and_allows_reupload() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("pinote.db");
+    let store = Store::open(&path).await.unwrap();
+    let app = build_router(store.clone(), TOKEN);
+    let data = b"RIFFxxxxWEBPtest";
+    let digest = format!("{:x}", Sha256::digest(data));
+    let image = |method: &str| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/v1/images/{digest}"))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::from(data.as_slice())).unwrap()
+    };
+    let markdown = format!("![图[1]|72](<images/{digest}.webp>)");
+    let db = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path)).await.unwrap();
+    let age = || sqlx::query("UPDATE unreferenced_images SET since = 1").execute(&db);
+    assert_eq!(app.clone().oneshot(image("PUT")).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(store.clean_images().await.unwrap(), 0);
+    assert_eq!(age().await.unwrap().rows_affected(), 1);
+
+    // 重新上传前的探测与正文提交之间也需要保护.
+    assert_eq!(app.clone().oneshot(image("HEAD")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(store.clean_images().await.unwrap(), 0);
+    let mut archived = change("b", "归档", &markdown, 0, 1000);
+    archived["archivedAt"] = json!(1000);
+    let (status, _) = send_sync(app.clone(), TOKEN, request(vec![change("a", "首张", &markdown, 0, 1000), archived], vec![])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(age().await.unwrap().rows_affected(), 0);
+    let delete_first = json!({ "id": "a", "baseRevision": 1, "deletedAt": 2000 });
+    let (status, _) = send_sync(app.clone(), TOKEN, request(vec![], vec![delete_first])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(store.clean_images().await.unwrap(), 0);
+    assert_eq!(age().await.unwrap().rows_affected(), 0);
+
+    let (status, _) = send_sync(app.clone(), TOKEN, request(vec![change("b", "归档", "", 2, 3000)], vec![])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(store.clean_images().await.unwrap(), 0);
+    assert_eq!(store.clean_images().await.unwrap(), 0);
+    assert_eq!(age().await.unwrap().rows_affected(), 1);
+    let restarted = Store::open(&path).await.unwrap();
+    assert_eq!(restarted.clean_images().await.unwrap(), 1);
+    assert_eq!(app.clone().oneshot(image("GET")).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.oneshot(image("PUT")).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(restarted.clean_images().await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn server_sent_events_require_authentication_and_report_committed_revisions() {
     let directory = TempDir::new().expect("临时目录应创建成功");
     let app = test_app(&directory.path().join("pinote.db")).await;
