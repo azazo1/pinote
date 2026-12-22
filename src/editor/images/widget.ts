@@ -1,7 +1,9 @@
 import { isolateHistory } from "@codemirror/commands";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { imageError } from "./insert";
-import type { ImageReference } from "./markdown";
+import { editImageMarkdown, type ImageReference } from "./markdown";
+
+const caretSpace = 2;
 
 export class ImageWidget extends WidgetType {
   constructor(readonly ref: ImageReference) {
@@ -9,13 +11,24 @@ export class ImageWidget extends WidgetType {
   }
 
   eq(other: ImageWidget) {
-    return this.ref.source === other.ref.source && this.ref.label === other.ref.label;
+    return this.ref.source === other.ref.source && this.ref.label === other.ref.label
+      && this.ref.to - this.ref.from === other.ref.to - other.ref.from;
+  }
+
+  // 两侧留白也属于图片的排版宽度, 让相邻图片为同一插入点返回相同的横坐标.
+  coordsAt(dom: HTMLElement, pos: number) {
+    const rect = dom.getBoundingClientRect();
+    const x = pos === 0 ? rect.left - caretSpace : rect.right + caretSpace;
+    const height = parseFloat(getComputedStyle(dom).fontSize) * 1.25;
+    return new DOMRect(x, rect.top + (rect.height - height) / 2, 0, height);
   }
 
   toDOM(view: EditorView) {
     const { source, description, widthText, label } = this.ref;
     const root = document.createElement("span");
     root.className = "cm-md-image";
+    root.style.marginInline = `${caretSpace}px`;
+    root.style.maxWidth = `calc(100% - ${2 * caretSpace}px)`;
     root.style.width = Number(widthText) > 0 ? `${Number(widthText)}px` : "auto";
     const image = document.createElement("img");
     image.alt = description || "便签图片";
@@ -26,36 +39,47 @@ export class ImageWidget extends WidgetType {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = "cm-md-image-handle";
-    handle.title = "拖动调整宽度, 点击编辑 Markdown";
+    handle.title = "拖动调整宽度";
     handle.setAttribute("aria-label", handle.title);
-    const status = document.createElement("button");
-    status.type = "button";
+    const status = document.createElement("span");
     status.className = "cm-md-image-status";
     root.append(image, handle, status);
 
-    const edit = () => {
-      if (!root.isConnected) return;
-      const end = view.posAtDOM(root) + 2 + label.length;
-      view.dispatch({ selection: { anchor: end - widthText.length, head: end }, scrollIntoView: true });
-      view.focus();
-    };
+    const length = this.ref.to - this.ref.from;
     const action = async (menu = false) => {
       try {
-        if (await window.noteAPI.imageAction(source, menu) === "edit") edit();
+        const result = await window.noteAPI.imageAction(source, menu);
+        if (!menu || result !== "edit" || !root.isConnected) return;
+        const from = view.posAtDOM(root);
+        const end = from + 2 + label.length;
+        view.dispatch({
+          effects: editImageMarkdown.of({ from, to: from + length }),
+          selection: { anchor: end - widthText.length, head: end },
+          scrollIntoView: true,
+        });
+        view.focus();
       } catch {
         imageError(view, "图片操作失败, 请检查图片和保存位置");
       }
     };
-    image.onmousedown = (event) => event.preventDefault();
+    root.onmousedown = (event) => event.preventDefault();
+    root.onclick = (event) => {
+      if (event.detail !== 1 || event.target === handle) return;
+      const bounds = root.getBoundingClientRect();
+      const after = event.clientX >= bounds.left + bounds.width / 2;
+      const start = view.posAtDOM(root);
+      const anchor = after ? start + length : start;
+      view.dispatch({ selection: { anchor }, scrollIntoView: true });
+      view.focus();
+    };
     image.ondblclick = () => void action();
-    image.oncontextmenu = (event) => {
+    root.oncontextmenu = (event) => {
       event.preventDefault();
       void action(true);
     };
     image.onkeydown = (event) => {
       if (event.key === "Enter") void action();
     };
-    status.onclick = edit;
     image.onload = () => {
       status.hidden = true;
       image.hidden = handle.hidden = false;
@@ -66,7 +90,7 @@ export class ImageWidget extends WidgetType {
       status.hidden = false;
       status.textContent = text;
       status.classList.toggle("is-expired", expired);
-      status.title = "点击编辑 Markdown";
+      status.title = "右键编辑 Markdown";
       view.requestMeasure();
     }
     placeholder("加载图片中...");
@@ -104,7 +128,7 @@ export class ImageWidget extends WidgetType {
       handle.setPointerCapture(event.pointerId);
       drag = {
         id: event.pointerId, x: event.clientX, width: root.offsetWidth,
-        max: root.closest(".cm-line")?.clientWidth ?? view.contentDOM.clientWidth,
+        max: (root.closest(".cm-line")?.clientWidth ?? view.contentDOM.clientWidth) - 2 * caretSpace,
         original: root.style.width,
       };
       root.classList.add("is-resizing");
@@ -131,7 +155,7 @@ export class ImageWidget extends WidgetType {
       const clicked = Math.abs(event.clientX - drag.x) < 3;
       const width = root.offsetWidth;
       cancel();
-      if (clicked) return edit();
+      if (clicked) return;
       const from = view.posAtDOM(root) + 2;
       const insert = description ? `${description}|${width}` : String(width);
       if (insert === label) return;
@@ -141,7 +165,6 @@ export class ImageWidget extends WidgetType {
       });
       view.focus();
     };
-    handle.onclick = (event) => { if (event.detail === 0) edit(); };
     return root;
   }
 

@@ -725,6 +725,7 @@ button {
 }
 
 .note-editor .cm-content {
+  min-width: 0;
   min-height: 100%;
   padding: 2px 1px 6px;
   caret-color: var(--note-ink);
@@ -916,7 +917,6 @@ button {
 .cm-md-image {
   position: relative;
   display: inline-block;
-  max-width: 100%;
   vertical-align: middle;
   text-indent: 0;
   line-height: 0;

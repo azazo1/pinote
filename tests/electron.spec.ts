@@ -314,8 +314,13 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     await editor.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
     await expect.poll(markdown).toBe(initial);
     await handle.click();
+    await expect(image).toBeVisible();
+    await installNoteMenuStub(app, "编辑 Markdown");
+    await image.click({ button: "right" });
+    await expect(editor).toContainText(initial);
     await page.keyboard.insertText("96");
-    await page.keyboard.press("End");
+    await editor.press("Control+e");
+    await expect(image).toHaveCSS("width", "96px");
     await expect.poll(markdown).toBe(initial.replace("[]", "[96]"));
     await page.reload();
     await expect(image).toHaveCSS("width", "96px");
@@ -342,6 +347,92 @@ test("便签图片粘贴, 缩放, 撤销, 编辑宽度和导出", async () => {
     await expect.poll(() => {
       try { return readFileSync(savePath).equals(original); } catch { return false; }
     }).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+test("图片两侧和相邻图片之间可见光标并能插入文字", async () => {
+  const app = await launchTestApp({
+    args: ["."], cwd: path.resolve("."),
+    env: { ...process.env, PINOTE_USER_DATA: path.join(tmpdir(), `pinote-caret-${Date.now()}`) },
+  });
+  try {
+    const main = await app.firstWindow();
+    const created = app.waitForEvent("window");
+    await main.locator(".main-create-button").click();
+    const page = await created;
+    await page.locator(".title-input").press("Enter");
+    const editor = page.locator(".cm-content");
+    const name = await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+      return window.noteAPI.importImage(new Uint8Array(await png.arrayBuffer()));
+    });
+    const cursor = page.locator(".cm-cursor-primary");
+    const images = editor.locator(".cm-md-image img");
+    const checkCaret = async (index: number, edge: "left" | "right") => {
+      await expect(cursor).toBeVisible();
+      await expect.poll(async () => {
+        const image = (await images.nth(index).boundingBox())!;
+        const caret = (await cursor.boundingBox())!;
+        const box = (await editor.boundingBox())!;
+        return Math.abs(caret.x - image.x - (edge === "left" ? 0 : image.width)) <= 3
+          && caret.height >= 12 && caret.y < image.y + image.height && caret.y + caret.height > image.y
+          && caret.x >= box.x && caret.x + caret.width <= box.x + box.width;
+      }).toBe(true);
+    };
+    await editor.fill(`![800](images/${name})`);
+    await expect(images).toBeVisible();
+    await editor.press("Home");
+    await checkCaret(0, "left");
+    await editor.press("ArrowRight");
+    await checkCaret(0, "right");
+    await expect.poll(() => editor.evaluate((el) => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBe(0);
+
+    const ref = `![72](images/${name})`;
+    await editor.fill(ref + ref);
+    await images.last().click({ position: { x: 60, y: 5 } });
+    await checkCaret(1, "right");
+    await editor.press("ArrowLeft");
+    await checkCaret(0, "right");
+    const between = (await cursor.boundingBox())!.x;
+    await images.first().click({ position: { x: 5, y: 5 } });
+    await checkCaret(0, "left");
+    await editor.press("ArrowRight");
+    await expect.poll(async () => (await cursor.boundingBox())?.x).toBe(between);
+    await page.keyboard.insertText("中");
+    const id = new URL(page.url()).searchParams.get("noteId")!;
+    await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
+      .toBe(`${ref}中${ref}`);
+
+    // 跨行按列移动时, 目标列会落在图片地址内部.
+    await editor.fill(`abc\n${ref}`);
+    await editor.press("Control+p");
+    await editor.press("Control+e");
+    await editor.press("Control+n");
+    await expect(images).toBeVisible();
+    await page.keyboard.insertText("前");
+    await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
+      .toBe(`abc\n前${ref}`);
+
+    const missing = `![72](images/${"a".repeat(64)}.webp)`;
+    await editor.fill(missing + ref);
+    const placeholder = editor.locator(".cm-md-image").first().locator(".cm-md-image-status");
+    await placeholder.click();
+    await expect(placeholder).toBeVisible();
+    await installNoteMenuStub(app, "编辑 Markdown");
+    await placeholder.click({ button: "right" });
+    await expect(editor).toContainText(missing);
+    await expect(images).toBeVisible();
+    await page.keyboard.insertText("90");
+    await editor.press("Control+a");
+    await expect(placeholder).toBeVisible();
+    await editor.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    await expect(placeholder).toBeVisible();
+    await page.keyboard.insertText("字");
+    await expect.poll(() => page.evaluate(async (id) => (await window.noteAPI.getNote(id)).note?.markdown, id))
+      .toBe(`字${missing}${ref}`);
   } finally {
     await app.close();
   }

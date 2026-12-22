@@ -4,6 +4,7 @@ import { defaultHighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirr
 import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
 import {
   Decoration,
+  drawSelection,
   EditorView,
   keymap,
   placeholder,
@@ -15,7 +16,7 @@ import {
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { emacsMotionTarget, type EmacsMotionKey } from "../editor/emacs-motion";
 import { imageInput, insertImages } from "../editor/images/insert";
-import { markdownImages } from "../editor/images/markdown";
+import { editingImage, markdownImages } from "../editor/images/markdown";
 import { ImageWidget } from "../editor/images/widget";
 import { markdownListEnterKeyBinding } from "../editor/markdown-list-enter";
 import { backspaceMarkdownList, markdownListIndentKeyBinding } from "../editor/markdown-list-indent";
@@ -104,6 +105,7 @@ function buildPreviewDecorations(view: EditorView, highlightedTags: readonly str
   const activeLine = view.state.doc.lineAt(view.state.selection.main.head).number;
   const codeBlockLines = markdownCodeBlockLines(view.state);
   const imageLines = markdownImages(view.state);
+  const editing = view.state.field(editingImage);
 
   for (let lineNumber = 1; lineNumber <= view.state.doc.lines; lineNumber += 1) {
     const line = view.state.doc.line(lineNumber);
@@ -118,8 +120,7 @@ function buildPreviewDecorations(view: EditorView, highlightedTags: readonly str
     }
     const images = imageLines.get(lineNumber) ?? [];
     for (const image of images) {
-      const { head } = view.state.selection.main;
-      if (head > image.from && head < image.to) continue;
+      if (editing?.from === image.from && editing.to === image.to) continue;
       const range = Decoration.replace({ widget: new ImageWidget(image) }).range(image.from, image.to);
       ranges.push(range);
       atomicRanges.push(range);
@@ -180,6 +181,7 @@ function markdownPreviewExtension(highlightedTags: { current: readonly string[] 
     { decorations: (plugin) => plugin.decorations },
   );
   return [
+    editingImage,
     plugin,
     EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomicRanges ?? Decoration.none),
   ];
@@ -196,8 +198,19 @@ function runEmacsMotion(view: EditorView, key: EmacsMotionKey) {
     const start = EditorSelection.cursor(key === "b" ? selection.from : selection.to);
     return moveSelection(view, view.moveByChar(start, key === "f").head);
   }
-  const target = emacsMotionTarget(view.state.doc.toString(), selection.from, selection.to, key);
-  return moveSelection(view, target);
+  return moveSelection(view, emacsMotionTarget(view.state.doc.toString(), selection.from, selection.to, key));
+}
+
+function imageBoundary(view: EditorView, target: number) {
+  let position = target;
+  for (const atoms of view.state.facet(EditorView.atomicRanges)) {
+    atoms(view).between(target, target, (from, to, value) => {
+      if (from < target && target < to && value instanceof Decoration && value.spec.widget instanceof ImageWidget) {
+        position = target - from < to - target ? from : to;
+      }
+    });
+  }
+  return position;
 }
 
 const emacsKeymap = [
@@ -269,6 +282,16 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
     const view = new EditorView({
       parent: hostRef.current,
+      dispatchTransactions(transactions, view) {
+        view.update(transactions);
+        // 跨行按列移动和撤销都能绕过原子区间, 必须按更新后的预览纠正隐藏选区.
+        const selection = view.state.selection.main;
+        const head = imageBoundary(view, selection.head);
+        const anchor = selection.empty ? head : imageBoundary(view, selection.anchor);
+        if (head !== selection.head || anchor !== selection.anchor) {
+          view.update([view.state.update({ selection: { anchor, head }, scrollIntoView: true })]);
+        }
+      },
       state: EditorState.create({
         doc: content,
         extensions: [
@@ -276,6 +299,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
           markdown({ addKeymap: false }),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
+          // Chromium 在不可编辑的行内图片旁可能不给原生光标分配高度.
+          drawSelection(),
           EditorState.tabSize.of(4),
           EditorView.contentAttributes.of({
             "aria-label": "便签内容",

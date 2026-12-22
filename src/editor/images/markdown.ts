@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState } from "@codemirror/state";
+import { StateEffect, StateField, type EditorState } from "@codemirror/state";
 
 export interface ImageReference {
   from: number;
@@ -9,6 +9,23 @@ export interface ImageReference {
   widthText: string;
   label: string;
 }
+
+type ImageRange = Pick<ImageReference, "from" | "to">;
+export const editImageMarkdown = StateEffect.define<ImageRange>();
+
+// 只有菜单能开始编辑. 修改宽度或地址时跟踪原区间, 光标离开后立即收起.
+export const editingImage = StateField.define<ImageRange | null>({
+  create: () => null,
+  update(range, tr) {
+    const request = tr.effects.find((effect) => effect.is(editImageMarkdown));
+    if (request) return request.value;
+    if (!range) return null;
+    const from = tr.changes.mapPos(range.from, 1);
+    const to = tr.changes.mapPos(range.to, -1);
+    const { head } = tr.newSelection.main;
+    return from < head && head < to ? { from, to } : null;
+  },
+});
 
 export function markdownImages(state: EditorState) {
   const lines = new Map<number, ImageReference[]>();
