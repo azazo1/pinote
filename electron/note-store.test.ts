@@ -77,13 +77,15 @@ describe("NoteStore", () => {
   });
 
   it("keeps content revision unchanged when window bounds change", async () => {
-    const store = testStore();
+    const dataPath = testStorePath();
+    const store = new NoteStore(dataPath);
     await store.load();
     const note = store.createNote();
     const before = { revision: note.revision, modifiedAt: note.modifiedAt, dirty: note.dirty };
 
     store.updateWindow(note.id, {
       displayId: 2,
+      displayOrigin: { x: -1440, y: 25 },
       scaleFactor: 1.5,
       bounds: { x: 40, y: 60, width: 500, height: 560 },
     });
@@ -91,6 +93,9 @@ describe("NoteStore", () => {
     expect(store.getNote(note.id)).toMatchObject(before);
     expect(store.getWindowState(note.id).bounds).toMatchObject({ x: 40, y: 60, width: 500, height: 560 });
     await store.save();
+    const restored = new NoteStore(dataPath);
+    await restored.load();
+    expect(restored.getWindowState(note.id).displayOrigin).toEqual({ x: -1440, y: 25 });
   });
 
   it("keeps window visibility local without changing content", async () => {

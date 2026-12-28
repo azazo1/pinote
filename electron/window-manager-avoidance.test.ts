@@ -8,7 +8,7 @@ vi.mock("electron", () => ({
   BrowserWindow: { getFocusedWindow: () => null },
   screen: {
     on() {},
-    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } }],
+    getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }],
     getCursorScreenPoint: () => ({ x: 700, y: 390 }),
     getDisplayMatching: () => ({ id: 1, scaleFactor: 1,
       bounds: { x: 0, y: 0, width: 1440, height: 900 },
@@ -61,7 +61,8 @@ describe("窗口操作与半透明避让", () => {
     manager.constrainAllWindows();
     expect(window.setBounds).not.toHaveBeenCalled();
 
-    vi.spyOn(manager, "findDisplay").mockReturnValue({ workArea: { x: 0, y: 0, width: 700, height: 900 } });
+    const smaller = { x: 0, y: 0, width: 700, height: 900 };
+    vi.spyOn(manager, "findDisplay").mockReturnValue({ bounds: smaller, workArea: smaller });
     manager.constrainAllWindows();
     manager.constrainAllWindows();
     vi.advanceTimersByTime(600);

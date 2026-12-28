@@ -698,6 +698,7 @@ function normalizeContentNote(note, deviceId) {
 function createWindowState(value = {}) {
   return normalizeWindowState({
     displayId: value.displayId,
+    displayOrigin: value.displayOrigin,
     scaleFactor: value.scaleFactor,
     bounds: value.bounds ?? { width: 253, height: 220 },
     collapsed: value.collapsed,
@@ -709,8 +710,10 @@ function createWindowState(value = {}) {
 
 function normalizeWindowState(value) {
   const bounds = value?.bounds ?? {};
+  const origin = value?.displayOrigin;
   return {
     displayId: typeof value?.displayId === "string" || Number.isInteger(value?.displayId) ? value.displayId : null,
+    displayOrigin: Number.isFinite(origin?.x) && Number.isFinite(origin?.y) ? { x: origin.x, y: origin.y } : undefined,
     scaleFactor: Number.isFinite(value?.scaleFactor) ? value.scaleFactor : 1,
     bounds: {
       x: Number.isFinite(bounds.x) ? bounds.x : undefined,

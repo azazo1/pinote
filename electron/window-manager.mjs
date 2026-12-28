@@ -26,6 +26,7 @@ const SHELF_ANIMATION_MS = SHELF_NOTE_TRANSITION_MS;
 const ANIMATION_FRAME_MS = 16;
 const SHELF_HIDE_DELAY_MS = 700;
 const WINDOW_STATE_SAVE_DELAY_MS = 120;
+const DISPLAY_LAYOUT_SETTLE_MS = 300;
 const MAIN_WINDOW_WIDTH = 640;
 const MAIN_WINDOW_HEIGHT = 500;
 // 透明窗口的轮廓由页面绘制, 避免 macOS 在透明区域叠加原生外框.
@@ -114,8 +115,10 @@ export class WindowManager {
     this.quitting = false;
     this.ignoreMainActivationUntil = 0;
 
-    screen.on("display-removed", () => this.constrainAllWindows());
-    screen.on("display-metrics-changed", () => this.constrainAllWindows());
+    this.displayLayoutTimer = null;
+    for (const event of ["display-added", "display-removed", "display-metrics-changed"]) {
+      screen.on(event, () => this.scheduleDisplayLayout());
+    }
   }
 
   getCapabilities() {
@@ -210,6 +213,11 @@ export class WindowManager {
 
   prepareToQuit() {
     this.quitting = true;
+    if (this.displayLayoutTimer) {
+      clearTimeout(this.displayLayoutTimer);
+      this.displayLayoutTimer = null;
+      this.constrainAllWindows();
+    }
     this.cancelHideGroup();
     this.cancelAppBlurHide();
     this.finishShelfMove(false);
@@ -286,10 +294,20 @@ export class WindowManager {
   }
 
   savedNoteBounds(state) {
-    const bounds = this.clampBounds(state.bounds, this.findDisplay(state).workArea);
-    return state.collapsed
-      ? { ...bounds, x: bounds.x + bounds.width - COLLAPSED_WIDTH, width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT }
-      : bounds;
+    const display = this.findDisplay(state);
+    const bounds = { ...state.bounds };
+    // 桌面原点随主屏切换而移动. 使用屏幕而非工作区原点, 避免 Dock 显隐带动便签.
+    if (state.displayOrigin && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+      bounds.x += display.bounds.x - state.displayOrigin.x;
+      bounds.y += display.bounds.y - state.displayOrigin.y;
+    }
+    if (state.collapsed) {
+      // 收起条以展开窗口的右上角为锚点, 只限制实际可见的部分.
+      if (Number.isFinite(bounds.x)) bounds.x += bounds.width - COLLAPSED_WIDTH;
+      bounds.width = COLLAPSED_WIDTH;
+      bounds.height = COLLAPSED_HEIGHT;
+    }
+    return this.clampBounds(bounds, display.workArea);
   }
 
   open(note, openOptions = {}) {
@@ -323,6 +341,8 @@ export class WindowManager {
     }
 
     this.windows.set(note.id, window);
+    // 首次打开或原屏缺席时, 以实际落点为准, 不让旧显示器重新接入时抢走窗口.
+    this.persistBounds(note.id);
     if (process.platform === "darwin") {
       window.setVisibleOnAllWorkspaces(true, MACOS_WORKSPACE_OPTIONS);
     }
@@ -1831,7 +1851,17 @@ export class WindowManager {
     window.destroy();
   }
 
+  scheduleDisplayLayout() {
+    if (this.quitting) return;
+    clearTimeout(this.displayLayoutTimer);
+    this.displayLayoutTimer = setTimeout(() => {
+      this.displayLayoutTimer = null;
+      this.constrainAllWindows();
+    }, DISPLAY_LAYOUT_SETTLE_MS);
+  }
+
   constrainAllWindows() {
+    if (!screen.getAllDisplays().length) return;
     // 唤醒时可能连续收到显示器事件. 只校正几何位置, 不显示窗口或启动会解除避让的交互动画.
     for (const [id, window] of this.windows) {
       if (window.isDestroyed() || this.store.isDocked(id) || this.moveSessions.has(id)
@@ -1842,6 +1872,8 @@ export class WindowManager {
         window.setBounds(target, false);
         if (this.platform === "win32") this.rememberNoteSize(window, target);
       }
+      // 系统可能已经将窗口移到目标位置, 此时也要更新所属屏幕和原点.
+      this.persistBounds(id);
       // Windows 缩放比例可能单独变化, 即使位置不变也要校正收起条的点击区域.
       if (state.collapsed) this.syncTitleRegion(window, true);
     }
@@ -1865,12 +1897,17 @@ export class WindowManager {
     const state = this.store.getWindowState(id);
     const bounds = this.noteBounds(id, window);
     const display = screen.getDisplayMatching(bounds);
+    const { x, y } = display.bounds;
+    const expanded = state.collapsed
+      ? { ...state.bounds, x: bounds.x + bounds.width - state.bounds.width, y: bounds.y }
+      : bounds;
+    if (state.displayId === display.id && state.scaleFactor === display.scaleFactor
+      && state.displayOrigin?.x === x && state.displayOrigin?.y === y && sameBounds(state.bounds, expanded)) return;
     this.store.updateWindow(id, {
       displayId: display.id,
+      displayOrigin: { x, y },
       scaleFactor: display.scaleFactor,
-      bounds: state.collapsed
-        ? { ...state.bounds, x: bounds.x + bounds.width - state.bounds.width, y: bounds.y }
-        : bounds,
+      bounds: expanded,
     });
   }
 
@@ -1879,6 +1916,8 @@ export class WindowManager {
     clearTimeout(this.boundsSaveTimers.get(id));
     this.boundsSaveTimers.set(id, setTimeout(() => {
       this.boundsSaveTimers.delete(id);
+      // 屏幕重排期间的原生 move/resize 可能只是中间态. 主动拖动结束仍会立即保存.
+      if (this.displayLayoutTimer) return;
       this.persistBounds(id);
     }, WINDOW_STATE_SAVE_DELAY_MS));
   }
@@ -1938,8 +1977,14 @@ export class WindowManager {
   findDisplay(state) {
     const displays = screen.getAllDisplays();
     const saved = displays.find((display) => String(display.id) === String(state.displayId));
-    if (saved) return saved;
     const bounds = state.bounds;
+    // 旧记录没有屏幕原点, 坐标仍在另一块屏幕内时优先保留可见位置.
+    if (!state.displayOrigin && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+      const visible = displays.find(({ workArea: area }) => bounds.x >= area.x && bounds.x + bounds.width <= area.x + area.width
+        && bounds.y >= area.y && bounds.y + COLLAPSED_HEIGHT <= area.y + area.height);
+      if (visible) return visible;
+    }
+    if (saved) return saved;
     if (Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) return screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y });
     return screen.getPrimaryDisplay();
   }

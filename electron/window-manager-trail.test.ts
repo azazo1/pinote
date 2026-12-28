@@ -7,7 +7,10 @@ vi.mock("electron", () => ({
   BrowserWindow: { getFocusedWindow: () => null },
   screen: {
     on() {},
-    getDisplayMatching: () => ({ id: 1, scaleFactor: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+    getDisplayMatching: () => ({ id: 1, scaleFactor: 1,
+      bounds: { x: 0, y: 0, width: 1440, height: 900 },
+      workArea: { x: 0, y: 0, width: 1440, height: 900 },
+    }),
   },
   systemPreferences: { getAnimationSettings: vi.fn(() => ({ prefersReducedMotion: false })) },
 }));
