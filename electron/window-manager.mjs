@@ -301,13 +301,19 @@ export class WindowManager {
       bounds.x += display.bounds.x - state.displayOrigin.x;
       bounds.y += display.bounds.y - state.displayOrigin.y;
     }
-    if (state.collapsed) {
-      // 收起条以展开窗口的右上角为锚点, 只限制实际可见的部分.
-      if (Number.isFinite(bounds.x)) bounds.x += bounds.width - COLLAPSED_WIDTH;
-      bounds.width = COLLAPSED_WIDTH;
-      bounds.height = COLLAPSED_HEIGHT;
-    }
-    return this.clampBounds(bounds, display.workArea);
+    return state.collapsed
+      ? this.collapsedNoteBounds(bounds, display.workArea)
+      : this.clampBounds(bounds, display.workArea);
+  }
+
+  collapsedNoteBounds(bounds, area) {
+    // 以展开窗口的右上角为锚点, 只把收起条限制在工作区内.
+    return this.clampBounds({
+      x: Number.isFinite(bounds.x) ? bounds.x + bounds.width - COLLAPSED_WIDTH : undefined,
+      y: bounds.y,
+      width: COLLAPSED_WIDTH,
+      height: COLLAPSED_HEIGHT,
+    }, area);
   }
 
   open(note, openOptions = {}) {
@@ -549,12 +555,18 @@ export class WindowManager {
     const bounds = this.noteBounds(id, window);
     const collapsed = !state.collapsed;
     const docked = this.store.isDocked(id);
+    const target = collapsed
+      ? this.collapsedNoteBounds(bounds, screen.getDisplayMatching(bounds).workArea)
+      : {
+          x: bounds.x + bounds.width - state.bounds.width,
+          y: bounds.y,
+          width: state.bounds.width,
+          height: state.bounds.height,
+        };
     if (this.platform === "win32") {
       // 页面在收起之前和展开之后做裁剪动画. 透明原生窗口只改一次大小.
       this.cancelAnimation(window);
       this.cancelPendingBounds(id);
-      const size = collapsed ? { width: COLLAPSED_WIDTH, height: COLLAPSED_HEIGHT } : state.bounds;
-      const target = { x: bounds.x + bounds.width - size.width, y: bounds.y, width: size.width, height: size.height };
       const expandedBounds = collapsed ? bounds : target;
       this.store.updateWindow(id, { collapsed, bounds: docked ? state.bounds : expandedBounds });
       if (collapsed) window.setMinimumSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
@@ -572,21 +584,10 @@ export class WindowManager {
       });
       syncCollapsedShadow(window, true);
       window.setMinimumSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT);
-      this.animateBounds(window, {
-        x: bounds.x + bounds.width - COLLAPSED_WIDTH,
-        y: bounds.y,
-        width: COLLAPSED_WIDTH,
-        height: COLLAPSED_HEIGHT,
-      }, WINDOW_ANIMATION_MS, () => {
+      this.animateBounds(window, target, WINDOW_ANIMATION_MS, () => {
         window.setResizable(false);
       });
     } else {
-      const target = {
-        x: bounds.x + bounds.width - state.bounds.width,
-        y: bounds.y,
-        width: state.bounds.width,
-        height: state.bounds.height,
-      };
       this.store.updateWindow(id, { bounds: docked ? state.bounds : target, collapsed: false });
       syncCollapsedShadow(window, false);
       window.setResizable(this.wayland);

@@ -26,6 +26,7 @@ function setup(x: number, y: number, displayId: number, collapsed = false) {
   const state = { displayId, collapsed, bounds: { x, y, width: 400, height: 220 } };
   const store = {
     getWindowState: () => state,
+    getDockState: () => "free",
     isDocked: () => false,
     updateWindow: vi.fn((_id: string, patch: object) => Object.assign(state, patch)),
   };
@@ -35,6 +36,8 @@ function setup(x: number, y: number, displayId: number, collapsed = false) {
     id: 1, isDestroyed: () => false,
     getBounds: () => ({ ...bounds }),
     setBounds: vi.fn((next: typeof bounds) => { bounds = { ...next }; }),
+    setMinimumSize() {}, setResizable() {}, setHasShadow() {},
+    webContents: { send() {} },
   };
   manager.windows.set("note", window);
   return { manager, window, store, state };
@@ -50,6 +53,23 @@ afterEach(() => {
 });
 
 describe("便签跨屏定位", () => {
+  it.each(["darwin", "win32"])("%s 展开窗口越过副屏右下角时, 收起条留在工作区内", (platform) => {
+    const workArea = { x: 1440, y: 400, width: 1400, height: 840 };
+    displays = [primary, { ...external, workArea }];
+    const { manager, window, state } = setup(1600, 500, 2);
+    manager.platform = platform;
+    window.setBounds({ x: 2770, y: 1230, width: 400, height: 220 });
+    manager.toggleCollapse("note");
+    vi.advanceTimersByTime(300);
+    const bar = { x: 2840 - 253, y: 1240 - 22, width: 253, height: 22 };
+    expect(window.getBounds()).toEqual(bar);
+    expect(manager.savedNoteBounds(state)).toEqual(bar);
+
+    manager.toggleCollapse("note");
+    vi.advanceTimersByTime(300);
+    expect(window.getBounds()).toEqual({ x: 2840 - 400, y: bar.y, width: 400, height: 220 });
+  });
+
   it("旧记录指向刚接入的外屏时, 不把原屏的便签挤到外屏角落", () => {
     const notes = [[120, 80], [540, 180], [960, 300]].map(([x, y]) => setup(x, y, 2));
     displays = [primary, external];
